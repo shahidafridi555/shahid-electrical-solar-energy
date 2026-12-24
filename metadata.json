@@ -1,0 +1,6 @@
+{
+  "name": "Shahid Electrical Solar Energy",
+  "description": "Commercial and industrial solar PV design, satellite roof layout, electrical engineering, energy simulation, and PDF reporting platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
