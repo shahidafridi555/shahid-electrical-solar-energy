@@ -1,25 +1,35 @@
 import React, {useState} from 'react';
-import {Archive, Download, Lock, RotateCcw, ShieldCheck, Unlock, Upload} from 'lucide-react';
-import {getStoredPinHash, setStoredPin} from '../utils/storage';
+import {Archive, Download, Eye, EyeOff, KeyRound, Lock, RotateCcw, ShieldCheck, Upload} from 'lucide-react';
+import {changeStoredPin, isLegacyPinStored, isWeakPin} from '../utils/pinSecurity';
 import {downloadVerifiedSourceZip} from '../utils/downloadZip';
+import {SixDigitPinInput} from './PinLockScreen';
 
 interface SettingsViewProps {
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
   onResetWorkspace: () => void;
+  onLockNow: () => void;
+  onPinNotice?: (msg: string) => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   onExportBackup,
   onImportBackup,
   onResetWorkspace,
+  onLockNow,
+  onPinNotice,
 }) => {
-  const [hasPin, setHasPin] = useState(Boolean(getStoredPinHash()));
+  const [showChangePin, setShowChangePin] = useState(false);
+  const [currentPin, setCurrentPin] = useState('');
   const [newPin, setNewPin] = useState('');
-  const [msg, setMsg] = useState('');
+  const [confirmNewPin, setConfirmNewPin] = useState('');
+  const [showDigits, setShowDigits] = useState(false);
+  const [changingPin, setChangingPin] = useState(false);
+  const [msg, setMsg] = useState<{ok: boolean; text: string} | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [zipStatus, setZipStatus] = useState<{ok: boolean; text: string} | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const legacyMode = isLegacyPinStored();
 
   const handleDownloadZip = async () => {
     setDownloadingZip(true);
@@ -29,22 +39,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setDownloadingZip(false);
   };
 
-  const handleSetPin = (e: React.FormEvent) => {
+  const handleChangePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPin.trim().length < 4) {
-      setMsg('PIN must be at least 4 characters.');
+    setMsg(null);
+    setChangingPin(true);
+    const result = await changeStoredPin(currentPin, newPin, confirmNewPin);
+    setChangingPin(false);
+    if (!result.ok) {
+      setMsg({ok: false, text: result.error ?? 'Could not update PIN.'});
       return;
     }
-    setStoredPin(newPin.trim());
-    setHasPin(true);
+    setCurrentPin('');
     setNewPin('');
-    setMsg('Private browser PIN lock enabled. You will be prompted when reopening this app.');
-  };
-
-  const handleRemovePin = () => {
-    setStoredPin(null);
-    setHasPin(false);
-    setMsg('Browser PIN lock removed.');
+    setConfirmNewPin('');
+    setShowChangePin(false);
+    const okText = 'PIN updated successfully with a fresh salted PBKDF2-SHA256 hash.';
+    setMsg({ok: true, text: okText});
+    onPinNotice?.('Your 6-digit PIN was updated.');
   };
 
   return (
@@ -55,51 +66,135 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Settings, Privacy & Hosting Guide
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Local data backup, optional browser access lock, and free data-provider documentation.
+            Local data backup, mandatory 6-digit PIN security, and free data-provider documentation.
           </p>
         </div>
 
         {/* Private Access Lock */}
-        <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-          <div className="flex items-center justify-between">
+        <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-amber-600" />
-              <h2 className="text-sm font-semibold text-slate-900">Private Browser Access Lock</h2>
+              <h2 className="text-sm font-semibold text-slate-900">PIN Lock Security</h2>
             </div>
-            <span className="text-xs font-medium text-slate-600">
-              {hasPin ? 'Lock enabled' : 'Unlocked'}
+            <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-0.5">
+              Protected · Salted PBKDF2-SHA256
             </span>
           </div>
-          <p className="text-xs text-slate-500">
-            Adds a local PIN screen so casual visitors on your computer cannot view your saved projects. Note: client-side storage is not server-grade encryption — for strict privacy on shared computers, keep projects in exported JSON backups.
+
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Your workspace requires a 6-digit PIN on every visit or page reload. The PIN is stored solely as a salted PBKDF2-SHA256 hash (never in plain text). Note: client-side browser locks protect against casual device access, not forensic inspection of browser storage — keep exported JSON backups for critical records.
           </p>
-          {msg && <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">{msg}</p>}
-          {hasPin ? (
+
+          {msg && (
+            <p
+              className={`text-xs px-3 py-2 rounded border ${
+                msg.ok
+                  ? 'text-emerald-900 bg-emerald-50 border-emerald-200'
+                  : 'text-red-700 bg-red-50 border-red-200'
+              }`}
+            >
+              {msg.text}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={handleRemovePin}
+              type="button"
+              onClick={onLockNow}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 rounded-md"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Lock Now
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMsg(null);
+                setCurrentPin('');
+                setNewPin('');
+                setConfirmNewPin('');
+                setShowChangePin((v) => !v);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
             >
-              <Unlock className="w-3.5 h-3.5" />
-              Remove PIN Lock
+              <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+              {showChangePin ? 'Cancel Change PIN' : 'Change PIN'}
             </button>
-          ) : (
-            <form onSubmit={handleSetPin} className="flex items-center gap-2">
-              <input
-                type="password"
-                value={newPin}
-                onChange={(e) => setNewPin(e.target.value)}
-                placeholder="Enter 4+ digit PIN"
-                className="w-48 px-3 py-2 text-xs border border-slate-200 rounded-md"
+          </div>
+
+          {showChangePin && (
+            <form
+              onSubmit={handleChangePinSubmit}
+              className="max-w-md border border-slate-200 bg-slate-50/70 rounded-lg p-4 space-y-4"
+            >
+              <div className="text-xs font-semibold text-slate-900">
+                Change Your 6-Digit PIN
+              </div>
+
+              <SixDigitPinInput
+                idPrefix="change-current"
+                label="Current PIN"
+                value={currentPin}
+                onChange={setCurrentPin}
+                showDigits={showDigits}
+                autoFocus
+                disabled={changingPin}
+                allowVariableLength={legacyMode}
               />
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 rounded-md"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                Enable Lock
-              </button>
+
+              <SixDigitPinInput
+                idPrefix="change-new"
+                label="New 6-Digit PIN"
+                value={newPin}
+                onChange={setNewPin}
+                showDigits={showDigits}
+                disabled={changingPin}
+              />
+
+              <SixDigitPinInput
+                idPrefix="change-confirm"
+                label="Confirm New 6-Digit PIN"
+                value={confirmNewPin}
+                onChange={setConfirmNewPin}
+                showDigits={showDigits}
+                disabled={changingPin}
+              />
+
+              {newPin.length === 6 && isWeakPin(newPin) && (
+                <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                  Tip: Avoid repeated or sequential digits for a stronger PIN.
+                </p>
+              )}
+
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowDigits((s) => !s)}
+                  className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 font-medium"
+                >
+                  {showDigits ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  {showDigits ? 'Hide digits' : 'Show digits'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    changingPin ||
+                    (legacyMode ? currentPin.length === 0 : currentPin.length !== 6) ||
+                    newPin.length !== 6 ||
+                    confirmNewPin.length !== 6
+                  }
+                  className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-50 rounded-md"
+                >
+                  {changingPin ? 'Updating...' : 'Update PIN'}
+                </button>
+              </div>
             </form>
           )}
+
+          <p className="text-[11px] text-slate-400">
+            Forgot your PIN? Click <strong>Lock Now</strong> and use <strong>Forgot PIN / Reset Access</strong> on the login screen (requires warning acknowledgement and wipes locally saved data so a fresh PIN can be created).
+          </p>
         </section>
 
         {/* Complete Source Code ZIP Download */}

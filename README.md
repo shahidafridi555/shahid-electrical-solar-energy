@@ -11,7 +11,7 @@ A private, browser-based commercial and industrial solar PV engineering platform
 - **Electrical Engineering Engine & SLD**: Temperature-dependent Voc/Vmp string sizing limits, QuickString auto-configuration, MPPT current & Isc checks, DC/AC ratio validation, copper/aluminum cable voltage drop calculations, breaker sizing, and a live Single-Line Diagram (SLD).
 - **Energy Production Simulation**: Fetches real monthly solar irradiance (GHI) and ambient temperatures from the free **NASA POWER Climatology API** (with a clearly labeled latitude clear-sky offline fallback). Computes POA irradiance, NOCT thermal losses, loss breakdown tree, Performance Ratio (PR), specific yield, CO₂ offset, and annual value.
 - **Downloadable Commercial PDF Reports**: Exports multi-page A4 engineering proposals branded for **Shahid Electrical Solar Energy**, featuring two separate roof visuals (**1. Satellite Roof View** with actual aerial imagery, roof boundaries, keepouts, panels, and attribution; **2. Technical Roof Layout** CAD schematic), plus electrical string verification, Bill of Materials, monthly production chart, and engineering notes.
-- **Optional Browser PIN Lock**: Protect casual access on your own computer via Settings & Hosting.
+- **Mandatory 6-Digit PIN Lock Security**: On first launch, create and confirm your own 6-digit PIN (no default PIN). Stored strictly as a salted PBKDF2-SHA256 hash (`Web Crypto API`), prompted on every visit/reload, with **Lock Now**, **Change PIN** (verifies current PIN), failed-attempt cooldown, and **Forgot PIN / Reset Access** recovery with clear data-reset warning.
 
 ---
 

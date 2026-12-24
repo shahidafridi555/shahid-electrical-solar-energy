@@ -444,18 +444,3 @@ export function getStoredPinHash(): string | null {
     return null;
   }
 }
-
-export function setStoredPin(pin: string | null): void {
-  try {
-    if (!pin) localStorage.removeItem(STORAGE_KEYS.pin);
-    else localStorage.setItem(STORAGE_KEYS.pin, btoa(`msd:${pin}`));
-  } catch {
-    // Ignore storage error
-  }
-}
-
-export function verifyPin(pin: string): boolean {
-  const stored = getStoredPinHash();
-  if (!stored) return true;
-  return stored === btoa(`msd:${pin}`);
-}

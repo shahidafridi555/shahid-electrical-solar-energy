@@ -19,13 +19,12 @@ import {
   exportFullBackupJson,
   exportProjectsCsv,
   FullBackupPayload,
-  getStoredPinHash,
   loadWorkspaceData,
   saveCustomers,
   saveEquipment,
   saveProjects,
-  verifyPin,
 } from './utils/storage';
+import {hasConfiguredPin} from './utils/pinSecurity';
 import {downloadVerifiedSourceZip} from './utils/downloadZip';
 import {DashboardView} from './components/DashboardView';
 import {CustomersView} from './components/CustomersView';
@@ -33,6 +32,7 @@ import {EquipmentLibraryView} from './components/EquipmentLibraryView';
 import {SettingsView} from './components/SettingsView';
 import {NewProjectModal} from './components/NewProjectModal';
 import {DesignStudio} from './components/DesignStudio';
+import {PinLockScreen} from './components/PinLockScreen';
 
 type NavView = 'projects' | 'customers' | 'equipment' | 'settings';
 
@@ -47,18 +47,20 @@ export default function App() {
   const [showNewModal, setShowNewModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Optional local PIN lock
-  const [locked, setLocked] = useState<boolean>(() => Boolean(getStoredPinHash()));
-  const [pinInput, setPinInput] = useState('');
-  const [pinError, setPinError] = useState('');
+  // Mandatory PIN lock state (always starts locked in memory on every visit/reload)
+  const [authMode, setAuthMode] = useState<'setup' | 'unlock' | 'unlocked'>(() =>
+    hasConfiguredPin() ? 'unlock' : 'setup'
+  );
 
+  // Load workspace records only after the user unlocks with their PIN
   useEffect(() => {
+    if (authMode !== 'unlocked') return;
     const data = loadWorkspaceData();
     setProjects(data.projects);
     setCustomers(data.customers);
     setEquipment(data.equipment);
     setLoaded(true);
-  }, []);
+  }, [authMode]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -212,56 +214,39 @@ export default function App() {
     showToast('Workspace reset to default commercial sample projects.');
   };
 
-  const handleUnlock = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (verifyPin(pinInput)) {
-      setLocked(false);
-      setPinError('');
-      setPinInput('');
-    } else {
-      setPinError('Incorrect PIN. Please try again.');
-    }
+  const handleLockNow = () => {
+    setOpenProjectId(null);
+    setShowNewModal(false);
+    setProjects([]);
+    setCustomers([]);
+    setEquipment(DEFAULT_EQUIPMENT_LIBRARY);
+    setLoaded(false);
+    setAuthMode(hasConfiguredPin() ? 'unlock' : 'setup');
   };
 
-  if (!loaded) return null;
-
-  if (locked) {
+  if (authMode === 'setup' || authMode === 'unlock') {
     return (
-      <div className="min-h-screen bg-[#1c2127] flex items-center justify-center p-4">
-        <form
-          onSubmit={handleUnlock}
-          className="bg-white rounded-lg shadow-xl border border-slate-200 p-7 w-full max-w-sm space-y-4"
-        >
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-md bg-amber-600 text-white flex items-center justify-center">
-              <Lock className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-sm font-bold leading-tight text-slate-900">
-                Shahid Electrical Solar Energy
-              </h1>
-              <p className="text-xs text-slate-500">Enter your private PIN to continue</p>
-            </div>
-          </div>
-          <input
-            type="password"
-            autoFocus
-            value={pinInput}
-            onChange={(e) => setPinInput(e.target.value)}
-            placeholder="PIN"
-            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-          />
-          {pinError && <p className="text-xs text-red-600">{pinError}</p>}
-          <button
-            type="submit"
-            className="w-full py-2 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-md"
-          >
-            Unlock Workspace
-          </button>
-        </form>
-      </div>
+      <PinLockScreen
+        mode={authMode}
+        onAuthenticated={(notice) => {
+          setAuthMode('unlocked');
+          if (notice) showToast(notice);
+        }}
+        onResetComplete={() => {
+          setOpenProjectId(null);
+          setShowNewModal(false);
+          setProjects([]);
+          setCustomers([]);
+          setEquipment(DEFAULT_EQUIPMENT_LIBRARY);
+          setLoaded(false);
+          setAuthMode('setup');
+          showToast('Access reset complete. Please create a new 6-digit PIN.');
+        }}
+      />
     );
   }
+
+  if (!loaded) return null;
 
   const activeProject = projects.find((p) => p.id === openProjectId) ?? null;
 
@@ -276,6 +261,7 @@ export default function App() {
           equipment={equipment}
           onSaveProject={handleSaveProject}
           onBackToProjects={() => setOpenProjectId(null)}
+          onLockNow={handleLockNow}
         />
         {toast && (
           <div className="fixed bottom-4 right-4 z-[1000] bg-slate-900 text-white px-4 py-2 rounded-md shadow-lg text-xs font-medium">
@@ -324,6 +310,13 @@ export default function App() {
 
         <div className="p-4 border-t border-slate-200 text-[11px] text-slate-500 space-y-2">
           <button
+            onClick={handleLockNow}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md transition-colors whitespace-nowrap"
+          >
+            <Lock className="w-3.5 h-3.5 text-amber-700" />
+            Lock Now
+          </button>
+          <button
             onClick={async () => {
               showToast('Preparing verified ZIP...');
               const result = await downloadVerifiedSourceZip();
@@ -335,7 +328,7 @@ export default function App() {
           </button>
           <div>
             <div className="font-medium text-slate-700">Local Browser Storage</div>
-            <div>Saved automatically · Free static edition</div>
+            <div>PIN-protected · Free static edition</div>
           </div>
         </div>
       </aside>
@@ -395,6 +388,8 @@ export default function App() {
             }}
             onImportBackup={handleImportBackup}
             onResetWorkspace={handleResetWorkspace}
+            onLockNow={handleLockNow}
+            onPinNotice={showToast}
           />
         )}
       </div>

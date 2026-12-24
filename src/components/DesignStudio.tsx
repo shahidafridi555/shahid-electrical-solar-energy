@@ -8,6 +8,7 @@ import {
   FileDown,
   Grid3X3,
   Hand,
+  Lock,
   MousePointer2,
   Move,
   Plus,
@@ -58,6 +59,7 @@ interface DesignStudioProps {
   equipment: EquipmentLibrary;
   onSaveProject: (updated: SolarProject, pushHistory?: boolean, actionNote?: string) => void;
   onBackToProjects: () => void;
+  onLockNow?: () => void;
 }
 
 const GROUP_COLORS = ['#2563eb', '#0284c7', '#4f46e5', '#0f766e', '#7c3aed', '#1d4ed8'];
@@ -68,6 +70,7 @@ export const DesignStudio: React.FC<DesignStudioProps> = ({
   equipment,
   onSaveProject,
   onBackToProjects,
+  onLockNow,
 }) => {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('mechanical');
   const [canvasView, setCanvasView] = useState<CanvasView>('map');
@@ -523,6 +526,17 @@ export const DesignStudio: React.FC<DesignStudioProps> = ({
             <Save className="w-3.5 h-3.5" />
             {savedNotice || 'Save'}
           </button>
+
+          {onLockNow && (
+            <button
+              onClick={onLockNow}
+              title="Lock Workspace Now"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden md:inline">Lock</span>
+            </button>
+          )}
         </div>
       </header>
 
