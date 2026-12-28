@@ -3,8 +3,10 @@ import L from 'leaflet';
 import {
   Crosshair,
   Layers,
+  Loader2,
   MapPin,
   Search,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -23,6 +25,11 @@ import {
   localToLatLng,
 } from '../utils/solarGeo';
 import {MapBasemapMode} from '../utils/satelliteCapture';
+import {
+  GeocodingSuggestion,
+  parseDirectCoordinates,
+  searchLocations,
+} from '../utils/geocoding';
 
 export type EditorToolMode =
   | 'select'
@@ -88,6 +95,10 @@ export const SatelliteMapEditor: React.FC<SatelliteMapEditorProps> = ({
   const panelGroupRef = useRef<L.LayerGroup | null>(null);
   const handleGroupRef = useRef<L.LayerGroup | null>(null);
   const drawGroupRef = useRef<L.LayerGroup | null>(null);
+  const siteMarkerRef = useRef<L.Marker | null>(null);
+  const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const skipNextAutocompleteRef = useRef(false);
 
   const [basemap, setBasemap] = useState<BasemapMode>('satellite');
   const basemapRef = useRef<BasemapMode>('satellite');
@@ -95,8 +106,29 @@ export const SatelliteMapEditor: React.FC<SatelliteMapEditorProps> = ({
   const [drawPoints, setDrawPoints] = useState<LatLng[]>([]);
   const [cursorLatLng, setCursorLatLng] = useState<LatLng | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<{display_name: string; lat: string; lon: string}[]>([]);
+  const [searchResults, setSearchResults] = useState<GeocodingSuggestion[]>([]);
+  const [showDropdown, setShowDropdown] = useState(false);
+  const [activeResultIdx, setActiveResultIdx] = useState(-1);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
+  const [pinState, setPinState] = useState<{
+    lat: number;
+    lng: number;
+    label: string;
+    accuracyLabel: string;
+    isApproximate: boolean;
+  } | null>(() =>
+    project.roofs.length === 0
+      ? {
+          lat: project.center.lat,
+          lng: project.center.lng,
+          label: project.locationName || 'Project Site',
+          accuracyLabel: 'Site Pin',
+          isApproximate: false,
+        }
+      : null
+  );
 
   // Refs for latest props inside Leaflet event handlers
   const stateRef = useRef({
@@ -117,6 +149,7 @@ export const SatelliteMapEditor: React.FC<SatelliteMapEditorProps> = ({
     onMoveSelectedPanels,
     onMoveRoof,
     onViewStateChange,
+    onUpdateSiteLocation,
   });
 
   stateRef.current = {
@@ -137,6 +170,7 @@ export const SatelliteMapEditor: React.FC<SatelliteMapEditorProps> = ({
     onMoveSelectedPanels,
     onMoveRoof,
     onViewStateChange,
+    onUpdateSiteLocation,
   };
 
   // Clear drawing draft whenever tool mode changes
@@ -292,8 +326,177 @@ export const SatelliteMapEditor: React.FC<SatelliteMapEditorProps> = ({
     const map = mapRef.current;
     if (!map) return;
     map.setView([project.center.lat, project.center.lng], project.zoom || 19, {animate: true});
+    setSearchQuery('');
+    setSearchResults([]);
+    setShowDropdown(false);
+    setSearchNotice(null);
+    setSearchError(null);
+    setPinState(
+      project.roofs.length === 0
+        ? {
+            lat: project.center.lat,
+            lng: project.center.lng,
+            label: project.locationName || 'Project Site',
+            accuracyLabel: 'Site Pin',
+            isApproximate: false,
+          }
+        : null
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
+
+  // Render & manage draggable site location marker (safe DOM popup, inline SVG icon)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (!pinState) {
+      if (siteMarkerRef.current) {
+        map.removeLayer(siteMarkerRef.current);
+        siteMarkerRef.current = null;
+      }
+      return;
+    }
+
+    const canDragPin = toolMode === 'select';
+    const buildPopupEl = (label: string, lat: number, lng: number, accuracyLabel: string, approx: boolean) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'text-xs space-y-1 max-w-[220px]';
+
+      const title = document.createElement('div');
+      title.className = 'font-semibold text-slate-900 leading-snug';
+      title.textContent = label;
+      wrap.appendChild(title);
+
+      const meta = document.createElement('div');
+      meta.className = 'text-[10.5px] font-mono text-slate-600';
+      meta.textContent = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+      wrap.appendChild(meta);
+
+      const badge = document.createElement('div');
+      badge.className = approx
+        ? 'text-[10.5px] text-amber-800 font-medium'
+        : 'text-[10.5px] text-emerald-700 font-medium';
+      badge.textContent = approx
+        ? `${accuracyLabel} · Drag pin onto exact roof`
+        : `${accuracyLabel} · Drag pin to adjust`;
+      wrap.appendChild(badge);
+
+      return wrap;
+    };
+
+    const pinIcon = L.divIcon({
+      className: '',
+      iconSize: [30, 38],
+      iconAnchor: [15, 36],
+      popupAnchor: [0, -34],
+      html: `<svg width="30" height="38" viewBox="0 0 30 38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Site location pin"><path d="M15 2C7.82 2 2 7.82 2 15C2 24.75 15 36 15 36C15 36 28 24.75 28 15C28 7.82 22.18 2 15 2Z" fill="#d97706" stroke="#ffffff" stroke-width="2.5"/><circle cx="15" cy="14.5" r="5" fill="#ffffff"/></svg>`,
+    });
+
+    if (!siteMarkerRef.current) {
+      const marker = L.marker([pinState.lat, pinState.lng], {
+        draggable: canDragPin,
+        icon: pinIcon,
+        zIndexOffset: 600,
+      }).addTo(map);
+      marker.on('dragend', () => {
+        const ll = marker.getLatLng();
+        const nextLat = ll.lat;
+        const nextLng = ll.lng;
+        setPinState((prev) =>
+          prev
+            ? {
+                ...prev,
+                lat: nextLat,
+                lng: nextLng,
+                accuracyLabel: 'Manually Adjusted',
+                isApproximate: false,
+              }
+            : null
+        );
+        stateRef.current.onUpdateSiteLocation({lat: nextLat, lng: nextLng});
+      });
+      siteMarkerRef.current = marker;
+    } else {
+      siteMarkerRef.current.setLatLng([pinState.lat, pinState.lng]);
+      if (canDragPin) siteMarkerRef.current.dragging?.enable();
+      else siteMarkerRef.current.dragging?.disable();
+    }
+
+    siteMarkerRef.current.bindPopup(
+      buildPopupEl(
+        pinState.label,
+        pinState.lat,
+        pinState.lng,
+        pinState.accuracyLabel,
+        pinState.isApproximate
+      )
+    );
+  }, [pinState, toolMode]);
+
+  // Close search suggestions on outside click
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setShowDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  // Debounced live autocomplete suggestions while typing
+  useEffect(() => {
+    if (skipNextAutocompleteRef.current) {
+      skipNextAutocompleteRef.current = false;
+      return;
+    }
+    const q = searchQuery.trim();
+    if (!q) {
+      searchAbortRef.current?.abort();
+      setSearchResults([]);
+      setSearchNotice(null);
+      setSearchError(null);
+      setActiveResultIdx(-1);
+      setSearching(false);
+      return;
+    }
+    const isDirectCoords = Boolean(parseDirectCoordinates(q));
+    if (!isDirectCoords && q.length < 3) {
+      setSearchResults([]);
+      setSearchNotice(null);
+      setSearchError(null);
+      setActiveResultIdx(-1);
+      return;
+    }
+
+    const timer = window.setTimeout(async () => {
+      searchAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      searchAbortRef.current = ctrl;
+      setSearching(true);
+      setSearchError(null);
+      try {
+        const res = await searchLocations(q, {
+          mode: 'autocomplete',
+          biasCenter: project.center,
+          limit: 7,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return;
+        setSearchResults(res.results);
+        setSearchNotice(res.notice ?? null);
+        setSearchError(res.results.length === 0 ? res.error ?? null : null);
+        setActiveResultIdx(res.results.length > 0 ? 0 : -1);
+        setShowDropdown(true);
+      } finally {
+        if (!ctrl.signal.aborted) setSearching(false);
+      }
+    }, isDirectCoords ? 0 : 380);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery]);
 
   // Swap basemap tiles
   useEffect(() => {
@@ -652,22 +855,90 @@ export const SatelliteMapEditor: React.FC<SatelliteMapEditorProps> = ({
     }
   };
 
+  const applySearchResult = (r: GeocodingSuggestion) => {
+    const pt = {lat: r.lat, lng: r.lng};
+    mapRef.current?.setView([pt.lat, pt.lng], r.recommendedZoom, {animate: true});
+    setPinState({
+      lat: pt.lat,
+      lng: pt.lng,
+      label: r.shortLabel || r.title,
+      accuracyLabel: r.accuracyLabel,
+      isApproximate: r.isApproximate,
+    });
+    // Open popup on next frame after marker moves
+    window.setTimeout(() => {
+      siteMarkerRef.current?.openPopup();
+    }, 120);
+    onUpdateSiteLocation(pt, r.shortLabel || r.title);
+    skipNextAutocompleteRef.current = true;
+    setSearchQuery(r.shortLabel || r.title);
+    setShowDropdown(false);
+    setSearchError(null);
+    setSearchNotice(null);
+  };
+
   const handleSearchLocation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (showDropdown && activeResultIdx >= 0 && searchResults[activeResultIdx]) {
+      applySearchResult(searchResults[activeResultIdx]);
+      return;
+    }
     const q = searchQuery.trim();
     if (!q) return;
+
+    searchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    searchAbortRef.current = ctrl;
     setSearching(true);
+    setSearchError(null);
+    setShowDropdown(true);
     try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`
-      );
-      if (res.ok) {
-        const data = await res.json();
-        setSearchResults(data);
+      const res = await searchLocations(q, {
+        mode: 'submit',
+        biasCenter: project.center,
+        limit: 7,
+        signal: ctrl.signal,
+      });
+      if (ctrl.signal.aborted) return;
+      setSearchResults(res.results);
+      setSearchNotice(res.notice ?? null);
+      setSearchError(res.results.length === 0 ? res.error ?? null : null);
+      setActiveResultIdx(res.results.length > 0 ? 0 : -1);
+      // If user explicitly searched exact coordinates, jump immediately
+      if (res.results.length === 1 && res.results[0].accuracy === 'coordinates') {
+        applySearchResult(res.results[0]);
       }
     } finally {
-      setSearching(false);
+      if (!ctrl.signal.aborted) setSearching(false);
     }
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      setShowDropdown(false);
+      return;
+    }
+    if (!showDropdown || searchResults.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveResultIdx((i) => Math.min(searchResults.length - 1, i + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveResultIdx((i) => Math.max(0, i - 1));
+    }
+  };
+
+  const accuracyBadgeClass = (r: GeocodingSuggestion) => {
+    if (r.accuracy === 'coordinates' || r.accuracy === 'exact_address') {
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    }
+    if (r.isApproximate) {
+      return 'bg-amber-50 text-amber-800 border-amber-200';
+    }
+    if (r.accuracy === 'building' || r.accuracy === 'landmark') {
+      return 'bg-blue-50 text-blue-700 border-blue-200';
+    }
+    return 'bg-slate-100 text-slate-600 border-slate-200';
   };
 
   return (
@@ -675,42 +946,131 @@ export const SatelliteMapEditor: React.FC<SatelliteMapEditorProps> = ({
       <div ref={containerRef} className="w-full h-full z-0" />
 
       {/* Floating Location Search (top-left of map) */}
-      <div className="absolute top-3 left-3 z-[400] w-72 max-w-[calc(100%-160px)]">
+      <div ref={searchBoxRef} className="absolute top-3 left-3 z-[400] w-80 sm:w-96 max-w-[calc(100%-175px)]">
         <form onSubmit={handleSearchLocation} className="flex shadow-md rounded-md overflow-hidden border border-slate-700/40 bg-white">
-          <Search className="w-3.5 h-3.5 text-slate-400 self-center ml-2.5 shrink-0" />
+          {searching ? (
+            <Loader2 className="w-3.5 h-3.5 text-amber-600 self-center ml-2.5 shrink-0 animate-spin" />
+          ) : (
+            <Search className="w-3.5 h-3.5 text-slate-400 self-center ml-2.5 shrink-0" />
+          )}
           <input
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Jump to site address..."
-            className="flex-1 px-2 py-1.5 text-xs focus:outline-none text-slate-800 bg-white"
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setActiveResultIdx(-1);
+            }}
+            onFocus={() => {
+              if (searchResults.length > 0 || searchError) setShowDropdown(true);
+            }}
+            onKeyDown={handleSearchKeyDown}
+            placeholder="Road, DHA/block, landmark, full address or lat, lng..."
+            aria-label="Search site location"
+            autoComplete="off"
+            className="flex-1 min-w-0 px-2 py-1.5 text-xs focus:outline-none text-slate-800 bg-white"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                searchAbortRef.current?.abort();
+                setSearchQuery('');
+                setSearchResults([]);
+                setSearchNotice(null);
+                setSearchError(null);
+                setShowDropdown(false);
+              }}
+              aria-label="Clear search"
+              className="px-1.5 text-slate-400 hover:text-slate-700 bg-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="submit"
             disabled={searching}
-            className="px-2.5 py-1.5 text-[11px] font-semibold bg-slate-800 text-white hover:bg-slate-700 whitespace-nowrap"
+            className="px-2.5 py-1.5 text-[11px] font-semibold bg-slate-800 text-white hover:bg-slate-700 disabled:opacity-60 whitespace-nowrap"
           >
             {searching ? '...' : 'Go'}
           </button>
         </form>
-        {searchResults.length > 0 && (
-          <div className="mt-1 bg-white border border-slate-200 rounded-md shadow-lg divide-y divide-slate-100 max-h-48 overflow-y-auto">
-            {searchResults.map((r, i) => (
-              <button
-                key={i}
-                type="button"
-                onClick={() => {
-                  const pt = {lat: parseFloat(r.lat), lng: parseFloat(r.lon)};
-                  mapRef.current?.setView([pt.lat, pt.lng], 19, {animate: true});
-                  onUpdateSiteLocation(pt, r.display_name.split(',').slice(0, 3).join(','));
-                  setSearchResults([]);
-                  setSearchQuery('');
-                }}
-                className="w-full text-left px-2.5 py-2 text-[11px] hover:bg-amber-50 flex items-start gap-1.5 text-slate-700"
-              >
-                <MapPin className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                <span className="line-clamp-2">{r.display_name}</span>
-              </button>
-            ))}
+
+        {showDropdown && (searchResults.length > 0 || searchError || searchNotice) && (
+          <div className="mt-1 bg-white border border-slate-200 rounded-md shadow-xl overflow-hidden">
+            {searchResults.length > 0 && (
+              <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto eng-scroll">
+                {searchResults.map((r, i) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onMouseEnter={() => setActiveResultIdx(i)}
+                    onClick={() => applySearchResult(r)}
+                    className={`w-full text-left px-3 py-2 text-[11px] flex items-start gap-2 transition-colors ${
+                      i === activeResultIdx ? 'bg-amber-50' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <MapPin
+                      className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                        r.isApproximate ? 'text-amber-500' : 'text-amber-600'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900 truncate">
+                          {r.title}
+                        </span>
+                        <span
+                          className={`text-[9.5px] font-medium px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0 ${accuracyBadgeClass(r)}`}
+                        >
+                          {r.accuracyLabel}
+                        </span>
+                      </div>
+                      {r.subtitle && (
+                        <div className="text-[10.5px] text-slate-600 leading-snug line-clamp-2">
+                          {r.subtitle}
+                        </div>
+                      )}
+                      <div className="text-[9.5px] text-slate-400 font-mono flex items-center justify-between gap-2">
+                        <span>{r.lat.toFixed(5)}, {r.lng.toFixed(5)}</span>
+                        <span className="font-sans capitalize">
+                          {r.provider === 'coordinates'
+                            ? 'Direct Coords'
+                            : r.provider === 'nominatim'
+                              ? 'OSM Nominatim'
+                              : 'Photon / OSM'}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {searchNotice && (
+              <div className="px-3 py-1.5 bg-amber-50 border-t border-amber-200 text-[10.5px] text-amber-900 leading-snug">
+                {searchNotice}
+              </div>
+            )}
+
+            {searchError && searchResults.length === 0 && (
+              <div className="px-3 py-2.5 text-[11px] text-slate-600 leading-snug">
+                {searchError}
+              </div>
+            )}
+          </div>
+        )}
+
+        {pinState && !showDropdown && (
+          <div className="mt-1 inline-flex items-center gap-1.5 bg-slate-900/80 text-slate-100 px-2 py-0.5 rounded text-[10px] shadow-sm">
+            <MapPin className="w-3 h-3 text-amber-400 shrink-0" />
+            <span className="truncate max-w-[200px]">{pinState.label}</span>
+            <button
+              type="button"
+              onClick={() => setPinState(null)}
+              title="Hide site pin"
+              className="text-slate-400 hover:text-white ml-0.5"
+            >
+              <X className="w-3 h-3" />
+            </button>
           </div>
         )}
       </div>

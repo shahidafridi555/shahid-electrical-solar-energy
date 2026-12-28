@@ -84,7 +84,7 @@ All simulation yields, financial savings, CO₂ offsets, and voltage-drop figure
 | Provider | Purpose | Cost / Key | Attribution / Limits |
 | :--- | :--- | :--- | :--- |
 | **Esri World Imagery** | High-resolution satellite imagery | Free, no key required | Displayed automatically (`Imagery © Esri, Maxar, Earthstar Geographics`). Fair use for personal/low-volume viewing. |
-| **OpenStreetMap & Nominatim** | Street basemap & site address search | Free, no key required | Displayed automatically (`© OpenStreetMap contributors`). Max ~1 geocoding search/second. |
+| **Photon (Komoot) & Nominatim** | Street basemap & multi-provider address search | Free, no key required | Photon primary autocomplete + throttled Nominatim fallback (≥1.1s spacing). Pakistani address normalization + direct `lat, lng` support. Attribution `© OpenStreetMap contributors`. |
 | **NASA POWER API** | Monthly solar irradiance (GHI) & temperature | Free, no key required | Public scientific climatology dataset (CORS-enabled). Falls back to labeled latitude clear-sky model when offline. |
 
 ### Architecture Note (Why No Python / PostgreSQL Backend?)

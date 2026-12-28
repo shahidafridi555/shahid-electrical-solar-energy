@@ -1,21 +1,20 @@
-import React, {useState} from 'react';
-import {MapPin, Search, X} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {Loader2, MapPin, Search, X} from 'lucide-react';
 import {BuildingType, Customer, EquipmentLibrary, LatLng, SolarProject} from '../types/solar';
 import {autoFillRoofPanels, buildRectangleRoof} from '../utils/solarGeo';
 import {autoConfigureQuickString} from '../utils/electricalCalc';
 import {estimateClimateFromLatitude} from '../utils/solarSim';
+import {
+  GeocodingSuggestion,
+  parseDirectCoordinates,
+  searchLocations,
+} from '../utils/geocoding';
 
 interface NewProjectModalProps {
   customers: Customer[];
   equipment: EquipmentLibrary;
   onClose: () => void;
   onCreate: (project: SolarProject) => void;
-}
-
-interface GeoResult {
-  display_name: string;
-  lat: string;
-  lon: string;
 }
 
 export const NewProjectModal: React.FC<NewProjectModalProps> = ({
@@ -30,31 +29,83 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const [locationQuery, setLocationQuery] = useState('');
   const [locationName, setLocationName] = useState('Industrial Park Site');
   const [center, setCenter] = useState<LatLng>({lat: 24.9852, lng: 55.1492});
-  const [geoResults, setGeoResults] = useState<GeoResult[]>([]);
+  const [geoResults, setGeoResults] = useState<GeocodingSuggestion[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
+  const [searchNotice, setSearchNotice] = useState('');
+  const [recommendedZoom, setRecommendedZoom] = useState(19);
   const [createInitialRoof, setCreateInitialRoof] = useState(false);
   const [roofWidthM, setRoofWidthM] = useState(40);
   const [roofLengthM, setRoofLengthM] = useState(25);
+  const abortRef = useRef<AbortController | null>(null);
+  const skipNextAutoRef = useRef(false);
+
+  useEffect(() => {
+    if (skipNextAutoRef.current) {
+      skipNextAutoRef.current = false;
+      return;
+    }
+    const q = locationQuery.trim();
+    if (!q) {
+      abortRef.current?.abort();
+      setGeoResults([]);
+      setSearchError('');
+      setSearchNotice('');
+      setSearching(false);
+      return;
+    }
+    const isCoords = Boolean(parseDirectCoordinates(q));
+    if (!isCoords && q.length < 3) {
+      setGeoResults([]);
+      setSearchNotice('');
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      setSearching(true);
+      setSearchError('');
+      try {
+        const res = await searchLocations(q, {
+          mode: 'autocomplete',
+          biasCenter: center,
+          limit: 6,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return;
+        setGeoResults(res.results);
+        setSearchNotice(res.notice ?? '');
+        setSearchError(res.results.length === 0 ? res.error ?? '' : '');
+      } finally {
+        if (!ctrl.signal.aborted) setSearching(false);
+      }
+    }, isCoords ? 0 : 380);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locationQuery]);
 
   const handleGeocode = async () => {
     const q = locationQuery.trim();
     if (!q) return;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setSearching(true);
     setSearchError('');
     try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`,
-        {headers: {'Accept-Language': 'en'}}
-      );
-      if (!res.ok) throw new Error('Search unavailable');
-      const data = (await res.json()) as GeoResult[];
-      setGeoResults(data);
-      if (data.length === 0) setSearchError('No locations matched. Try a city, street, or coordinates.');
-    } catch {
-      setSearchError('Geocoding unavailable offline. You can enter lat/lng coordinates manually below.');
+      const res = await searchLocations(q, {
+        mode: 'submit',
+        biasCenter: center,
+        limit: 7,
+        signal: ctrl.signal,
+      });
+      if (ctrl.signal.aborted) return;
+      setGeoResults(res.results);
+      setSearchNotice(res.notice ?? '');
+      setSearchError(res.results.length === 0 ? res.error ?? '' : '');
     } finally {
-      setSearching(false);
+      if (!ctrl.signal.aborted) setSearching(false);
     }
   };
 
@@ -112,7 +163,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       favorite: false,
       locationName: locationName.trim() || `${center.lat.toFixed(4)}, ${center.lng.toFixed(4)}`,
       center,
-      zoom: 19,
+      zoom: recommendedZoom,
       createdAt: now,
       updatedAt: now,
       roofs,
@@ -210,11 +261,15 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           {/* Site Location Search */}
           <div className="pt-3 border-t border-slate-100 space-y-2.5">
             <label className="block font-semibold text-slate-800">
-              Site Location Search (OpenStreetMap Nominatim — Free)
+              Site Location Search (Photon / OSM + Nominatim Fallback — Free)
             </label>
             <div className="flex gap-2">
               <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                {searching ? (
+                  <Loader2 className="w-3.5 h-3.5 text-amber-600 absolute left-2.5 top-1/2 -translate-y-1/2 animate-spin" />
+                ) : (
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                )}
                 <input
                   value={locationQuery}
                   onChange={(e) => setLocationQuery(e.target.value)}
@@ -224,7 +279,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                       handleGeocode();
                     }
                   }}
-                  placeholder="Search address, industrial zone, or city..."
+                  placeholder="Road, DHA/block, landmark, full address, or lat, lng..."
                   className="w-full pl-8 pr-3 py-2 border border-slate-200 rounded-md"
                 />
               </div>
@@ -237,22 +292,51 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 {searching ? 'Searching...' : 'Search'}
               </button>
             </div>
+            {searchNotice && (
+              <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                {searchNotice}
+              </p>
+            )}
             {searchError && <p className="text-[11px] text-amber-700">{searchError}</p>}
             {geoResults.length > 0 && (
-              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 max-h-36 overflow-y-auto">
-                {geoResults.map((r, i) => (
+              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 max-h-48 overflow-y-auto eng-scroll">
+                {geoResults.map((r) => (
                   <button
-                    key={i}
+                    key={r.id}
                     type="button"
                     onClick={() => {
-                      setCenter({lat: parseFloat(r.lat), lng: parseFloat(r.lon)});
-                      setLocationName(r.display_name.split(',').slice(0, 3).join(','));
+                      setCenter({lat: r.lat, lng: r.lng});
+                      setLocationName(r.shortLabel || r.title);
+                      setRecommendedZoom(r.recommendedZoom);
+                      skipNextAutoRef.current = true;
+                      setLocationQuery(r.shortLabel || r.title);
                       setGeoResults([]);
+                      setSearchNotice(r.isApproximate ? (r.approximateNote ?? '') : '');
                     }}
                     className="w-full text-left px-3 py-2 hover:bg-amber-50 flex items-start gap-2"
                   >
                     <MapPin className="w-3.5 h-3.5 text-amber-600 mt-0.5 shrink-0" />
-                    <span className="text-slate-700 line-clamp-2">{r.display_name}</span>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900 truncate">{r.title}</span>
+                        <span
+                          className={`text-[9.5px] px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0 ${
+                            r.isApproximate
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : r.accuracy === 'coordinates' || r.accuracy === 'exact_address'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {r.accuracyLabel}
+                        </span>
+                      </div>
+                      {r.subtitle && (
+                        <div className="text-[10.5px] text-slate-600 leading-snug line-clamp-2">
+                          {r.subtitle}
+                        </div>
+                      )}
+                    </div>
                   </button>
                 ))}
               </div>

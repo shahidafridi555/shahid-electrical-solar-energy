@@ -293,9 +293,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </p>
             </div>
             <div className="py-2.5">
-              <div className="font-semibold text-slate-800">OpenStreetMap & Nominatim Geocoding</div>
+              <div className="font-semibold text-slate-800">Photon (Komoot) &amp; OpenStreetMap Nominatim Geocoding</div>
               <p className="text-slate-600 mt-0.5">
-                Cost: Free, no API key required. Limit: 1 request/second per Nominatim usage policy. Attribution © OpenStreetMap contributors displayed automatically.
+                Cost: Free, no API key required. Primary live autocomplete uses Photon (OpenStreetMap data); automatic fallback uses Nominatim (throttled to ≥1.1s between requests per usage policy). Supports worldwide search, Pakistani address variations, direct coordinates (<span className="font-mono">lat, lng</span>), and honest accuracy badges. Attribution © OpenStreetMap contributors displayed automatically.
               </p>
             </div>
             <div className="py-2.5">
