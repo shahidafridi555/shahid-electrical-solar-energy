@@ -5,6 +5,11 @@ import {autoFillRoofPanels, buildRectangleRoof} from '../utils/solarGeo';
 import {autoConfigureQuickString} from '../utils/electricalCalc';
 import {estimateClimateFromLatitude} from '../utils/solarSim';
 import {
+  convertUsdRateToPkr,
+  DEFAULT_CURRENCY,
+  getStoredUsdToPkrRate,
+} from '../utils/currency';
+import {
   GeocodingSuggestion,
   parseDirectCoordinates,
   searchLocations,
@@ -13,6 +18,7 @@ import {
 interface NewProjectModalProps {
   customers: Customer[];
   equipment: EquipmentLibrary;
+  usdToPkrRate?: number;
   onClose: () => void;
   onCreate: (project: SolarProject) => void;
 }
@@ -20,6 +26,7 @@ interface NewProjectModalProps {
 export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   customers,
   equipment,
+  usdToPkrRate,
   onClose,
   onCreate,
 }) => {
@@ -182,7 +189,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
         availabilityPct: 1.0,
         albedo: 0.25,
       },
-      tariffUsdPerKwh: 0.12,
+      currency: DEFAULT_CURRENCY,
+      exchangeRateUsed: usdToPkrRate ?? getStoredUsdToPkrRate(),
+      tariffPkrPerKwh: convertUsdRateToPkr(0.12, usdToPkrRate ?? getStoredUsdToPkrRate()),
       mountingId: equipment.accessories[0]?.id ?? '',
       notes: '',
       history: [

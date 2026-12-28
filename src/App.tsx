@@ -16,14 +16,22 @@ import {
 import {DEFAULT_EQUIPMENT_LIBRARY} from './data/defaultEquipment';
 import {
   createSampleData,
+  CurrencyMigrationSummary,
   exportFullBackupJson,
+  exportLegacyUsdBackupJson,
   exportProjectsCsv,
   FullBackupPayload,
   loadWorkspaceData,
+  migrateWorkspaceToPkr,
   saveCustomers,
   saveEquipment,
   saveProjects,
 } from './utils/storage';
+import {
+  ExchangeRateConfig,
+  getExchangeRateConfig,
+  saveUsdToPkrRate,
+} from './utils/currency';
 import {hasConfiguredPin} from './utils/pinSecurity';
 import {downloadVerifiedSourceZip} from './utils/downloadZip';
 import {DashboardView} from './components/DashboardView';
@@ -46,6 +54,10 @@ export default function App() {
   const [openProjectId, setOpenProjectId] = useState<string | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [migrationBanner, setMigrationBanner] = useState<CurrencyMigrationSummary | null>(null);
+  const [exchangeRateConfig, setExchangeRateConfig] = useState<ExchangeRateConfig>(() =>
+    getExchangeRateConfig()
+  );
 
   // Mandatory PIN lock state (always starts locked in memory on every visit/reload)
   const [authMode, setAuthMode] = useState<'setup' | 'unlock' | 'unlocked'>(() =>
@@ -59,6 +71,9 @@ export default function App() {
     setProjects(data.projects);
     setCustomers(data.customers);
     setEquipment(data.equipment);
+    if (data.migrationNotice?.migrated) {
+      setMigrationBanner(data.migrationNotice);
+    }
     setLoaded(true);
   }, [authMode]);
 
@@ -195,11 +210,24 @@ export default function App() {
         showToast('Invalid backup file format.');
         return;
       }
-      persistProjects(parsed.projects as SolarProject[]);
+      const activeRate = exchangeRateConfig.usdToPkrRate;
+      const migratedData = migrateWorkspaceToPkr(
+        parsed.projects as unknown[],
+        parsed.equipment,
+        activeRate
+      );
+      persistProjects(migratedData.projects);
       persistCustomers(parsed.customers);
-      persistEquipment(parsed.equipment as EquipmentLibrary);
+      persistEquipment(migratedData.equipment);
       setOpenProjectId(null);
-      showToast(`Restored ${parsed.projects!.length} projects & ${parsed.customers.length} customers.`);
+      if (migratedData.summary.migrated) {
+        setMigrationBanner(migratedData.summary);
+        showToast(
+          `Restored & converted legacy USD prices to PKR (1 USD = ${activeRate} PKR).`
+        );
+      } else {
+        showToast(`Restored ${migratedData.projects.length} projects & ${parsed.customers.length} customers.`);
+      }
     } catch {
       showToast('Failed to read backup JSON file.');
     }
@@ -212,6 +240,16 @@ export default function App() {
     persistEquipment(sample.equipment);
     setOpenProjectId(null);
     showToast('Workspace reset to default commercial sample projects.');
+  };
+
+  const handleUpdateExchangeRate = (newRate: number): {ok: boolean; error?: string} => {
+    const saved = saveUsdToPkrRate(newRate);
+    if (!saved.ok || !saved.config) {
+      return {ok: false, error: saved.error};
+    }
+    setExchangeRateConfig(saved.config);
+    showToast(`Exchange rate updated: 1 USD = ${saved.config.usdToPkrRate} PKR`);
+    return {ok: true};
   };
 
   const handleLockNow = () => {
@@ -335,6 +373,44 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col overflow-hidden">
+        {migrationBanner && (
+          <div className="bg-amber-50 border-b border-amber-300 px-4 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <span>
+              <strong>Currency Updated to PKR:</strong> Converted legacy USD values at{' '}
+              <strong>1 USD = {migrationBanner.rate} PKR</strong> ({migrationBanner.convertedProjects} projects,{' '}
+              {migrationBanner.convertedPanels +
+                migrationBanner.convertedInverters +
+                migrationBanner.convertedCables +
+                migrationBanner.convertedAccessories}{' '}
+              equipment items). Customer records and engineering specs were preserved unchanged.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {migrationBanner.backupSaved && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ok = exportLegacyUsdBackupJson();
+                    showToast(
+                      ok
+                        ? 'Downloaded original pre-migration USD backup.'
+                        : 'Original USD backup not found.'
+                    );
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-amber-400 text-amber-900 rounded hover:bg-amber-100"
+                >
+                  Download Original USD Backup
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setMigrationBanner(null)}
+                className="px-2 py-1 text-[11px] font-semibold underline hover:text-amber-700"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         {navView === 'projects' && (
           <DashboardView
             projects={projects}
@@ -369,6 +445,7 @@ export default function App() {
         {navView === 'equipment' && (
           <EquipmentLibraryView
             library={equipment}
+            usdToPkrRate={exchangeRateConfig.usdToPkrRate}
             onUpdateLibrary={(next) => {
               persistEquipment(next);
               showToast('Equipment library updated');
@@ -382,6 +459,8 @@ export default function App() {
 
         {navView === 'settings' && (
           <SettingsView
+            exchangeRateConfig={exchangeRateConfig}
+            onUpdateExchangeRate={handleUpdateExchangeRate}
             onExportBackup={() => {
               exportFullBackupJson(projects, customers, equipment);
               showToast('Downloaded JSON backup');
@@ -398,6 +477,7 @@ export default function App() {
         <NewProjectModal
           customers={customers}
           equipment={equipment}
+          usdToPkrRate={exchangeRateConfig.usdToPkrRate}
           onClose={() => setShowNewModal(false)}
           onCreate={handleCreateProject}
         />

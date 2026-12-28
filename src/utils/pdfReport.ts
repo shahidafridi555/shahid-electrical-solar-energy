@@ -12,6 +12,11 @@ import {
   MapCaptureOptions,
 } from './satelliteCapture';
 import {
+  CURRENCY_CODE,
+  formatPkr,
+  formatPkrUnit,
+} from './currency';
+import {
   calculatePolygonAreaM2,
   getPanelCornersLocal,
   latLngToLocal,
@@ -366,6 +371,7 @@ export async function generateProjectPdfReport(params: {
       ['Email / Phone', `${customer?.email ?? '—'}  ${customer?.phone ?? ''}`.trim(), 'DC / AC Ratio', electrical.overallDcAcRatio.toFixed(2)],
       ['Location', project.locationName, 'Performance Ratio', `${simulation.performanceRatioPct.toFixed(1)}%`],
       ['Coordinates', `${project.center.lat.toFixed(5)}°, ${project.center.lng.toFixed(5)}°`, 'Specific Yield', `${simulation.specificYieldKwhKwp} kWh/kWp/yr`],
+      ['Currency', `${CURRENCY_CODE} (Pakistani Rupees)`, 'Est. Annual Value', `${formatPkr(simulation.estimatedAnnualSavingsPkr)} (${formatPkrUnit(project.tariffPkrPerKwh)}/kWh)`],
     ],
   });
 
@@ -465,7 +471,7 @@ export async function generateProjectPdfReport(params: {
     const prev = invGroups.get(inv.id) ?? {
       name: `${inv.brand} ${inv.model}`,
       qty: 0,
-      unitPrice: inv.priceUsd,
+      unitPrice: inv.pricePkr,
     };
     prev.qty += 1;
     invGroups.set(inv.id, prev);
@@ -475,37 +481,51 @@ export async function generateProjectPdfReport(params: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
-  doc.text('4. Major Equipment Bill of Materials', 14, afterStrY + 11);
+  doc.text('4. Major Equipment Bill of Materials (PKR)', 14, afterStrY + 11);
 
-  const bomBody: (string | number)[][] = [
-    ...(primaryPanel
-      ? [
-          [
-            'Solar Module',
-            `${primaryPanel.brand} ${primaryPanel.model}`,
-            `${electrical.totalPanels} pcs`,
-            `$${primaryPanel.priceUsd.toFixed(0)}`,
-            `$${(electrical.totalPanels * primaryPanel.priceUsd).toLocaleString()}`,
-          ],
-        ]
-      : []),
-    ...Array.from(invGroups.values()).map((g) => [
+  let bomSubtotalPkr = 0;
+  const bomBody: (string | number)[][] = [];
+  if (primaryPanel) {
+    const panelTotal = electrical.totalPanels * primaryPanel.pricePkr;
+    bomSubtotalPkr += panelTotal;
+    bomBody.push([
+      'Solar Module',
+      `${primaryPanel.brand} ${primaryPanel.model}`,
+      `${electrical.totalPanels} pcs`,
+      formatPkrUnit(primaryPanel.pricePkr),
+      formatPkr(panelTotal),
+    ]);
+  }
+  for (const g of Array.from(invGroups.values())) {
+    const invTotal = g.qty * g.unitPrice;
+    bomSubtotalPkr += invTotal;
+    bomBody.push([
       'Inverter',
       g.name,
       `${g.qty} units`,
-      `$${g.unitPrice.toLocaleString()}`,
-      `$${(g.qty * g.unitPrice).toLocaleString()}`,
-    ]),
-  ];
+      formatPkrUnit(g.unitPrice),
+      formatPkr(invTotal),
+    ]);
+  }
   if (mounting) {
     const totalWp = electrical.totalDcKw * 1000;
-    const cost = mounting.unit === 'per Wp' ? totalWp * mounting.priceUsd : mounting.priceUsd;
+    const cost = mounting.unit === 'per Wp' ? totalWp * mounting.pricePkr : mounting.pricePkr;
+    bomSubtotalPkr += cost;
     bomBody.push([
       'Mounting',
       `${mounting.brand} ${mounting.model}`,
       mounting.unit === 'per Wp' ? `${electrical.totalDcKw.toFixed(1)} kWp` : '1 lot',
-      `$${mounting.priceUsd}`,
-      `$${Math.round(cost).toLocaleString()}`,
+      `${formatPkrUnit(mounting.pricePkr)}${mounting.unit === 'per Wp' ? '/Wp' : ''}`,
+      formatPkr(cost),
+    ]);
+  }
+  if (bomBody.length > 0) {
+    bomBody.push([
+      'Subtotal',
+      'Estimated Major Equipment Total (excl. cables, installation & taxes)',
+      '—',
+      '—',
+      formatPkr(bomSubtotalPkr),
     ]);
   }
 
@@ -514,8 +534,14 @@ export async function generateProjectPdfReport(params: {
     theme: 'grid',
     headStyles: {fillColor: [37, 44, 53], fontSize: 8},
     bodyStyles: {fontSize: 8, cellPadding: 2.3},
-    head: [['Category', 'Product Specification', 'Quantity', 'Unit Cost', 'Est. Total']],
+    head: [['Category', 'Product Specification', 'Quantity', `Unit Cost (${CURRENCY_CODE})`, `Est. Total (${CURRENCY_CODE})`]],
     body: bomBody,
+    didParseCell: (hookData) => {
+      if (hookData.section === 'body' && hookData.row.index === bomBody.length - 1 && bomBody.length > 0) {
+        hookData.cell.styles.fontStyle = 'bold';
+        hookData.cell.styles.fillColor = [248, 250, 252];
+      }
+    },
   });
 
   // ================= PAGE 3: Energy Simulation Chart, Table & Notes =================
@@ -574,8 +600,7 @@ export async function generateProjectPdfReport(params: {
   doc.setFontSize(8.2);
   doc.setTextColor(71, 85, 105);
   const notesText =
-    project.notes ||
-    'Verify roof structural loading capacity, local electrical code compliance, and shading conditions on site prior to procurement and installation. String sizing assumes T_cell = T_max + 25°C, conductor resistivity at 70°C, PF 0.99, and DC cable ampacity ≥ 1.25 × Isc.';
+    `${project.notes ? `${project.notes}\n\n` : ''}All monetary figures are stated in Pakistani Rupees (PKR / Rs.). Estimated annual bill savings of ${formatPkr(simulation.estimatedAnnualSavingsPkr)} assume a tariff of ${formatPkrUnit(project.tariffPkrPerKwh)}/kWh. Verify roof structural loading capacity, local electrical code compliance, and shading conditions on site prior to procurement and installation. String sizing assumes T_cell = T_max + 25°C, conductor resistivity at 70°C, PF 0.99, and DC cable ampacity ≥ 1.25 × Isc.`;
   doc.text(doc.splitTextToSize(notesText, imgW), 14, finalY + 18);
 
   // Branded page footer numbers

@@ -7,11 +7,19 @@ import {
   InverterSpec,
   SolarPanelSpec,
 } from '../types/solar';
+import {
+  convertUsdRateToPkr,
+  convertUsdToPkr,
+  formatPkr,
+  formatPkrUnit,
+  getStoredUsdToPkrRate,
+} from '../utils/currency';
 
 type LibTab = 'panels' | 'on-grid' | 'hybrid' | 'dc-cable' | 'ac-cable' | 'mounting' | 'accessory';
 
 interface EquipmentLibraryViewProps {
   library: EquipmentLibrary;
+  usdToPkrRate?: number;
   onUpdateLibrary: (next: EquipmentLibrary) => void;
   onResetDefaults: () => void;
 }
@@ -28,6 +36,7 @@ const TABS: {id: LibTab; label: string}[] = [
 
 export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
   library,
+  usdToPkrRate,
   onUpdateLibrary,
   onResetDefaults,
 }) => {
@@ -39,6 +48,7 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
 
   const handleAdd = () => {
     const id = `eq-${Date.now()}`;
+    const activeRate = usdToPkrRate ?? getStoredUsdToPkrRate();
     if (tab === 'panels') {
       setEditPanel({
         id,
@@ -58,7 +68,8 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
         tempCoeffPmaxPct: -0.29,
         noctC: 45,
         maxSystemVoltageV: 1500,
-        priceUsd: 115,
+        pricePkr: convertUsdToPkr(115, activeRate),
+        conversionRateUsed: activeRate,
         weightKg: 27.5,
         notes: '',
       });
@@ -83,7 +94,8 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
         maxAcCurrentA: 72.2,
         maxEfficiencyPct: 98.5,
         euroEfficiencyPct: 98.0,
-        priceUsd: 2600,
+        pricePkr: convertUsdToPkr(2600, activeRate),
+        conversionRateUsed: activeRate,
         dimensionsMm: '640 × 530 × 270',
         notes: '',
       });
@@ -98,7 +110,8 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
         maxCurrentA: tab === 'dc-cable' ? 70 : 138,
         voltageRatingV: tab === 'dc-cable' ? 1500 : 1000,
         insulation: 'XLPE UV-resistant',
-        pricePerMeterUsd: tab === 'dc-cable' ? 1.4 : 14.0,
+        pricePerMeterPkr: convertUsdToPkr(tab === 'dc-cable' ? 1.4 : 14.0, activeRate),
+        conversionRateUsed: activeRate,
         notes: '',
       });
     } else {
@@ -109,7 +122,11 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
         category: tab,
         unit: tab === 'mounting' ? 'per Wp' : 'unit',
         specSummary: '',
-        priceUsd: tab === 'mounting' ? 0.06 : 250,
+        pricePkr:
+          tab === 'mounting'
+            ? convertUsdRateToPkr(0.06, activeRate)
+            : convertUsdToPkr(250, activeRate),
+        conversionRateUsed: activeRate,
         notes: '',
       });
     }
@@ -227,7 +244,7 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
                     <th className="px-3 py-2.5 text-right">Isc / Imp</th>
                     <th className="px-3 py-2.5 text-right">β Voc</th>
                     <th className="px-3 py-2.5 text-right">Eff.</th>
-                    <th className="px-3 py-2.5 text-right">Price</th>
+                    <th className="px-3 py-2.5 text-right">Price (PKR)</th>
                     <th className="px-4 py-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -256,8 +273,8 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
                       <td className="px-3 py-3 text-right font-mono tabular-nums">
                         {p.efficiencyPct}%
                       </td>
-                      <td className="px-3 py-3 text-right font-mono tabular-nums">
-                        ${p.priceUsd}
+                      <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                        {formatPkr(p.pricePkr)}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <button
@@ -296,7 +313,7 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
                     <th className="px-3 py-2.5 text-right">MPPTs</th>
                     <th className="px-3 py-2.5 text-right">Max I / Isc</th>
                     <th className="px-3 py-2.5 text-right">Eff.</th>
-                    <th className="px-3 py-2.5 text-right">Price</th>
+                    <th className="px-3 py-2.5 text-right">Price (PKR)</th>
                     <th className="px-4 py-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -327,8 +344,8 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
                         <td className="px-3 py-3 text-right font-mono tabular-nums">
                           {inv.maxEfficiencyPct}%
                         </td>
-                        <td className="px-3 py-3 text-right font-mono tabular-nums">
-                          ${inv.priceUsd.toLocaleString()}
+                        <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {formatPkr(inv.pricePkr)}
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <button
@@ -365,7 +382,7 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
                     <th className="px-3 py-2.5 text-right">Size (mm²)</th>
                     <th className="px-3 py-2.5 text-right">Ampacity</th>
                     <th className="px-3 py-2.5 text-right">Voltage Rating</th>
-                    <th className="px-3 py-2.5 text-right">Price / m</th>
+                    <th className="px-3 py-2.5 text-right">Price / m (PKR)</th>
                     <th className="px-4 py-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -388,8 +405,8 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
                         <td className="px-3 py-3 text-right font-mono tabular-nums">
                           {c.voltageRatingV} V
                         </td>
-                        <td className="px-3 py-3 text-right font-mono tabular-nums">
-                          ${c.pricePerMeterUsd.toFixed(2)}
+                        <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {formatPkrUnit(c.pricePerMeterPkr)}
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <button
@@ -423,7 +440,7 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
                     <th className="px-4 py-2.5">Brand & Model</th>
                     <th className="px-3 py-2.5">Specifications</th>
                     <th className="px-3 py-2.5">Unit</th>
-                    <th className="px-3 py-2.5 text-right">Price</th>
+                    <th className="px-3 py-2.5 text-right">Price (PKR)</th>
                     <th className="px-4 py-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -438,8 +455,8 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
                         </td>
                         <td className="px-3 py-3 text-slate-600">{a.specSummary}</td>
                         <td className="px-3 py-3 text-slate-600">{a.unit}</td>
-                        <td className="px-3 py-3 text-right font-mono tabular-nums">
-                          ${a.priceUsd}
+                        <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {formatPkrUnit(a.pricePkr)}
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <button
@@ -491,7 +508,7 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
             <NumField label="β Pmax (%/°C)" value={editPanel.tempCoeffPmaxPct} step="0.01" onChange={(v) => setEditPanel({...editPanel, tempCoeffPmaxPct: v})} />
             <NumField label="NOCT (°C)" value={editPanel.noctC} onChange={(v) => setEditPanel({...editPanel, noctC: v})} />
             <NumField label="Weight (kg)" value={editPanel.weightKg} step="0.1" onChange={(v) => setEditPanel({...editPanel, weightKg: v})} />
-            <NumField label="Unit Price ($)" value={editPanel.priceUsd} onChange={(v) => setEditPanel({...editPanel, priceUsd: v})} />
+            <NumField label="Unit Price (PKR / Rs.)" value={editPanel.pricePkr} step="1" onChange={(v) => setEditPanel({...editPanel, pricePkr: v})} />
             <div className="col-span-2 sm:col-span-3">
               <Field label="Product Notes" value={editPanel.notes} onChange={(v) => setEditPanel({...editPanel, notes: v})} />
             </div>
@@ -531,7 +548,7 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
                 <option value={1}>1-Phase</option>
               </select>
             </div>
-            <NumField label="Unit Price ($)" value={editInverter.priceUsd} onChange={(v) => setEditInverter({...editInverter, priceUsd: v})} />
+            <NumField label="Unit Price (PKR / Rs.)" value={editInverter.pricePkr} step="1" onChange={(v) => setEditInverter({...editInverter, pricePkr: v})} />
           </div>
         </EquipmentModal>
       )}
@@ -556,7 +573,7 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
             <NumField label="Cross Section (mm²)" value={editCable.crossSectionMm2} step="0.5" onChange={(v) => setEditCable({...editCable, crossSectionMm2: v})} />
             <NumField label="Max Current (A)" value={editCable.maxCurrentA} onChange={(v) => setEditCable({...editCable, maxCurrentA: v})} />
             <NumField label="Voltage Rating (V)" value={editCable.voltageRatingV} onChange={(v) => setEditCable({...editCable, voltageRatingV: v})} />
-            <NumField label="Price / meter ($)" value={editCable.pricePerMeterUsd} step="0.05" onChange={(v) => setEditCable({...editCable, pricePerMeterUsd: v})} />
+            <NumField label="Price / meter (PKR / Rs.)" value={editCable.pricePerMeterPkr} step="0.01" onChange={(v) => setEditCable({...editCable, pricePerMeterPkr: v})} />
             <Field label="Insulation" value={editCable.insulation} onChange={(v) => setEditCable({...editCable, insulation: v})} />
           </div>
         </EquipmentModal>
@@ -569,7 +586,7 @@ export const EquipmentLibraryView: React.FC<EquipmentLibraryViewProps> = ({
             <Field label="Brand" value={editAccessory.brand} onChange={(v) => setEditAccessory({...editAccessory, brand: v})} required />
             <Field label="Model" value={editAccessory.model} onChange={(v) => setEditAccessory({...editAccessory, model: v})} required />
             <Field label="Unit (e.g. per Wp, unit)" value={editAccessory.unit} onChange={(v) => setEditAccessory({...editAccessory, unit: v})} />
-            <NumField label="Price ($)" value={editAccessory.priceUsd} step="0.01" onChange={(v) => setEditAccessory({...editAccessory, priceUsd: v})} />
+            <NumField label="Price (PKR / Rs.)" value={editAccessory.pricePkr} step="0.01" onChange={(v) => setEditAccessory({...editAccessory, pricePkr: v})} />
             <div className="col-span-2">
               <Field label="Spec Summary" value={editAccessory.specSummary} onChange={(v) => setEditAccessory({...editAccessory, specSummary: v})} />
             </div>

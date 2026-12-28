@@ -21,6 +21,7 @@ import {SystemElectricalSummary} from '../utils/electricalCalc';
 import {fetchNasaPowerClimate} from '../utils/solarSim';
 import {generateProjectPdfReport} from '../utils/pdfReport';
 import {MapCaptureOptions} from '../utils/satelliteCapture';
+import {formatPkr} from '../utils/currency';
 
 interface SimulationViewProps {
   project: SolarProject;
@@ -204,19 +205,19 @@ export const SimulationView: React.FC<SimulationViewProps> = ({
             </div>
           </div>
           <div className="p-4">
-            <div className="text-xs text-slate-500">Est. Annual Value</div>
+            <div className="text-xs text-slate-500">Est. Annual Value (PKR)</div>
             <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
-              ${simulation.estimatedAnnualSavingsUsd.toLocaleString()}
+              {formatPkr(simulation.estimatedAnnualSavingsPkr)}
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
-              Tariff $
+              Tariff Rs.
               <input
                 type="number"
                 step="0.01"
                 min="0"
-                value={project.tariffUsdPerKwh}
+                value={project.tariffPkrPerKwh}
                 onChange={(e) => onUpdateTariff(Math.max(0, parseFloat(e.target.value) || 0))}
-                className="w-14 px-1 py-0 border border-slate-200 rounded font-mono text-[11px] tabular-nums"
+                className="w-16 px-1 py-0 border border-slate-200 rounded font-mono text-[11px] tabular-nums"
               />
               /kWh
             </div>

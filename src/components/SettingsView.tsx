@@ -2,9 +2,21 @@ import React, {useState} from 'react';
 import {Archive, Download, Eye, EyeOff, KeyRound, Lock, RotateCcw, ShieldCheck, Upload} from 'lucide-react';
 import {changeStoredPin, isLegacyPinStored, isWeakPin} from '../utils/pinSecurity';
 import {downloadVerifiedSourceZip} from '../utils/downloadZip';
+import {exportLegacyUsdBackupJson, hasLegacyUsdBackup} from '../utils/storage';
+import {
+  CURRENCY_CODE,
+  CURRENCY_SYMBOL,
+  DEFAULT_USD_TO_PKR_RATE,
+  ExchangeRateConfig,
+  MAX_USD_TO_PKR_RATE,
+  MIN_USD_TO_PKR_RATE,
+  validateExchangeRate,
+} from '../utils/currency';
 import {SixDigitPinInput} from './PinLockScreen';
 
 interface SettingsViewProps {
+  exchangeRateConfig: ExchangeRateConfig;
+  onUpdateExchangeRate: (newRate: number) => {ok: boolean; error?: string};
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
   onResetWorkspace: () => void;
@@ -13,6 +25,8 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  exchangeRateConfig,
+  onUpdateExchangeRate,
   onExportBackup,
   onImportBackup,
   onResetWorkspace,
@@ -29,7 +43,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmReset, setConfirmReset] = useState(false);
   const [zipStatus, setZipStatus] = useState<{ok: boolean; text: string} | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [rateInput, setRateInput] = useState(String(exchangeRateConfig.usdToPkrRate));
+  const [pendingRate, setPendingRate] = useState<number | null>(null);
+  const [rateMsg, setRateMsg] = useState<{ok: boolean; text: string} | null>(null);
   const legacyMode = isLegacyPinStored();
+
+  const handleRequestRateSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    setRateMsg(null);
+    const check = validateExchangeRate(rateInput);
+    if (!check.ok || check.rate === undefined) {
+      setPendingRate(null);
+      setRateMsg({ok: false, text: check.error ?? 'Invalid exchange rate.'});
+      return;
+    }
+    if (check.rate === exchangeRateConfig.usdToPkrRate) {
+      setPendingRate(null);
+      setRateMsg({ok: true, text: `Exchange rate is already set to 1 USD = ${check.rate} PKR.`});
+      return;
+    }
+    setPendingRate(check.rate);
+  };
+
+  const handleConfirmRateSave = () => {
+    if (pendingRate === null) return;
+    const result = onUpdateExchangeRate(pendingRate);
+    if (!result.ok) {
+      setRateMsg({ok: false, text: result.error ?? 'Could not save exchange rate.'});
+      setPendingRate(null);
+      return;
+    }
+    setRateInput(String(pendingRate));
+    setPendingRate(null);
+    setRateMsg({
+      ok: true,
+      text: `Saved active exchange rate: 1 USD = ${pendingRate} PKR. Existing saved PKR prices and quotations remain unchanged.`,
+    });
+  };
 
   const handleDownloadZip = async () => {
     setDownloadingZip(true);
@@ -224,6 +274,149 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             >
               {zipStatus.text}
             </p>
+          )}
+        </section>
+
+        {/* Default Currency & Editable USD-to-PKR Exchange Rate */}
+        <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">Currency &amp; Exchange Rate</h2>
+            <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-0.5 font-mono tabular-nums">
+              Active: 1 USD = {exchangeRateConfig.usdToPkrRate} PKR
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="bg-slate-50 border border-slate-200 rounded-md px-3 py-2.5">
+              <div className="text-[11px] text-slate-500">Base Currency</div>
+              <div className="font-semibold text-slate-900 mt-0.5">
+                {CURRENCY_CODE} ({CURRENCY_SYMBOL})
+              </div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-md px-3 py-2.5">
+              <div className="text-[11px] text-slate-500">Exchange Currency</div>
+              <div className="font-semibold text-slate-900 mt-0.5">USD ($)</div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-md px-3 py-2.5">
+              <div className="text-[11px] text-slate-500">Active Exchange Rate</div>
+              <div className="font-semibold text-slate-900 font-mono tabular-nums mt-0.5">
+                1 USD = {exchangeRateConfig.usdToPkrRate} PKR
+              </div>
+              <div className="text-[10.5px] text-slate-400 mt-0.5">
+                {exchangeRateConfig.updatedAt
+                  ? `Updated ${new Date(exchangeRateConfig.updatedAt).toLocaleDateString()}`
+                  : `Default initial rate (${DEFAULT_USD_TO_PKR_RATE} PKR)`}
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleRequestRateSave} className="space-y-3">
+            <div className="flex flex-wrap items-end gap-2.5">
+              <div className="w-56">
+                <label
+                  htmlFor="usd-pkr-rate-input"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  USD to PKR Rate (PKR per 1 USD)
+                </label>
+                <input
+                  id="usd-pkr-rate-input"
+                  type="number"
+                  step="0.01"
+                  min={MIN_USD_TO_PKR_RATE}
+                  max={MAX_USD_TO_PKR_RATE}
+                  value={rateInput}
+                  onChange={(e) => {
+                    setRateInput(e.target.value);
+                    setPendingRate(null);
+                    setRateMsg(null);
+                  }}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-md whitespace-nowrap"
+              >
+                Save Changes
+              </button>
+              {rateInput !== String(DEFAULT_USD_TO_PKR_RATE) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRateInput(String(DEFAULT_USD_TO_PKR_RATE));
+                    setPendingRate(null);
+                    setRateMsg(null);
+                  }}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Reset to {DEFAULT_USD_TO_PKR_RATE}
+                </button>
+              )}
+            </div>
+
+            {pendingRate !== null && (
+              <div className="bg-amber-50 border border-amber-300 rounded-md p-3.5 text-xs text-amber-950 space-y-2.5">
+                <div className="font-semibold">
+                  Confirm Exchange Rate Change
+                </div>
+                <p className="leading-relaxed">
+                  Update the active exchange rate from{' '}
+                  <strong className="font-mono">1 USD = {exchangeRateConfig.usdToPkrRate} PKR</strong>{' '}
+                  to <strong className="font-mono">1 USD = {pendingRate} PKR</strong>? Existing saved PKR equipment prices, projects, and customer quotations will <strong>not</strong> be changed — only future USD-to-PKR conversions will use this new rate.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleConfirmRateSave}
+                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-md"
+                  >
+                    Confirm &amp; Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingRate(null)}
+                    className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {rateMsg && (
+              <p
+                className={`text-xs px-3 py-2 rounded border ${
+                  rateMsg.ok
+                    ? 'text-emerald-900 bg-emerald-50 border-emerald-200'
+                    : 'text-red-700 bg-red-50 border-red-200'
+                }`}
+              >
+                {rateMsg.text}
+              </p>
+            )}
+          </form>
+
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Stored locally in this browser (no API key or internet required; independent per browser profile). Changing the rate never recalculates or overwrites existing saved PKR prices, customer quotations, or previously migrated USD records. All amounts display as Pakistani Rupees (e.g. <span className="font-mono">Rs. 1,250,000</span>).
+          </p>
+
+          {hasLegacyUsdBackup() && (
+            <button
+              type="button"
+              onClick={() => {
+                const ok = exportLegacyUsdBackupJson();
+                onPinNotice?.(
+                  ok
+                    ? 'Downloaded original pre-migration USD backup.'
+                    : 'No pre-migration USD backup found.'
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download Original Pre-Migration USD Backup
+            </button>
           )}
         </section>
 

@@ -195,7 +195,7 @@ export function runSolarSimulation(params: {
   losses: LossFactors;
   panel: SolarPanelSpec;
   inverterEfficiencyPct: number;
-  tariffUsdPerKwh: number;
+  tariffPkrPerKwh: number;
   dcAcRatio?: number;
 }): SimulationResult {
   const {
@@ -207,7 +207,7 @@ export function runSolarSimulation(params: {
     losses,
     panel,
     inverterEfficiencyPct,
-    tariffUsdPerKwh,
+    tariffPkrPerKwh,
     dcAcRatio = 1.2,
   } = params;
 
@@ -279,7 +279,7 @@ export function runSolarSimulation(params: {
 
   // EPA/IEA global average grid emissions factor (~0.41 kg CO2/kWh)
   const co2OffsetTonsPerYear = (totalAnnualEnergyKwh * 0.41) / 1000;
-  const estimatedAnnualSavingsUsd = totalAnnualEnergyKwh * Math.max(0, tariffUsdPerKwh);
+  const estimatedAnnualSavingsPkr = totalAnnualEnergyKwh * Math.max(0, tariffPkrPerKwh);
 
   const dataSourceLabel =
     climate.source === 'nasa-power'
@@ -309,7 +309,7 @@ export function runSolarSimulation(params: {
     avgThermalLossPct: Number(avgThermalLossPct.toFixed(1)),
     totalSystemLossPct: Number(totalSystemLossPct.toFixed(1)),
     co2OffsetTonsPerYear: Number(co2OffsetTonsPerYear.toFixed(1)),
-    estimatedAnnualSavingsUsd: Math.round(estimatedAnnualSavingsUsd),
+    estimatedAnnualSavingsPkr: Math.round(estimatedAnnualSavingsPkr),
     dataSourceLabel,
     isMeasured: false,
     lossBreakdown,

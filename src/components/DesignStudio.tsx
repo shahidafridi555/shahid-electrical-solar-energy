@@ -1,4 +1,4 @@
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -44,6 +44,7 @@ import {
 import {summarizeSystemElectrical} from '../utils/electricalCalc';
 import {runSolarSimulation} from '../utils/solarSim';
 import {generateProjectPdfReport} from '../utils/pdfReport';
+import {formatPkr} from '../utils/currency';
 import {MapCaptureOptions} from '../utils/satelliteCapture';
 import {EditorToolMode, SatelliteMapEditor} from './SatelliteMapEditor';
 import {SingleLineDiagram} from './SingleLineDiagram';
@@ -91,6 +92,18 @@ export const DesignStudio: React.FC<DesignStudioProps> = ({
     zoom: project.zoom || 19,
     basemap: 'satellite',
   });
+  const [selectedQuickInvId, setSelectedQuickInvId] = useState<string>(
+    () => project.electrical.assignments[0]?.inverterId ?? equipment.inverters[0]?.id ?? ''
+  );
+
+  useEffect(() => {
+    const assignedId = project.electrical.assignments[0]?.inverterId;
+    if (assignedId && equipment.inverters.some((i) => i.id === assignedId)) {
+      setSelectedQuickInvId(assignedId);
+    } else {
+      setSelectedQuickInvId(equipment.inverters[0]?.id ?? '');
+    }
+  }, [project.id]);
 
   // Manual rectangular roof dimensions form
   const [rectWidthM, setRectWidthM] = useState(40);
@@ -214,7 +227,7 @@ export const DesignStudio: React.FC<DesignStudioProps> = ({
       losses: project.losses,
       panel: activePanelSpec,
       inverterEfficiencyPct: avgInvEff,
-      tariffUsdPerKwh: project.tariffUsdPerKwh,
+      tariffPkrPerKwh: project.tariffPkrPerKwh,
       dcAcRatio: electricalSummary.overallDcAcRatio || 1.2,
     });
   }, [totalDcKw, project, activePanelSpec, electricalSummary, equipment.inverters]);
@@ -1187,6 +1200,8 @@ export const DesignStudio: React.FC<DesignStudioProps> = ({
                 equipment={equipment}
                 activePanel={activePanelSpec}
                 summary={electricalSummary}
+                selectedQuickInvId={selectedQuickInvId}
+                onSelectQuickInvId={setSelectedQuickInvId}
                 onUpdateAssignments={(assignments, note) =>
                   commitChange(
                     {...project, electrical: {...project.electrical, assignments}},
@@ -1214,6 +1229,10 @@ export const DesignStudio: React.FC<DesignStudioProps> = ({
                   <div className="flex justify-between font-mono tabular-nums">
                     <span className="font-sans text-slate-500">Performance Ratio</span>
                     <span>{simulation.performanceRatioPct.toFixed(1)}%</span>
+                  </div>
+                  <div className="flex justify-between font-mono tabular-nums">
+                    <span className="font-sans text-slate-500">Est. Annual Value</span>
+                    <span className="font-semibold">{formatPkr(simulation.estimatedAnnualSavingsPkr)}</span>
                   </div>
                 </div>
                 <button
@@ -1302,7 +1321,7 @@ export const DesignStudio: React.FC<DesignStudioProps> = ({
               mapOptions={mapViewState}
               onUpdateLosses={(losses) => commitChange({...project, losses}, 'Updated loss parameters')}
               onUpdateClimate={(climate) => commitChange({...project, climate}, 'Updated solar resource data')}
-              onUpdateTariff={(tariffUsdPerKwh) => applyLiveChange({...project, tariffUsdPerKwh})}
+              onUpdateTariff={(tariffPkrPerKwh) => applyLiveChange({...project, tariffPkrPerKwh, currency: 'PKR'})}
               onUpdateNotes={(notes) => applyLiveChange({...project, notes})}
               onBackToMap={() => {
                 setCanvasView('map');

@@ -18,6 +18,8 @@ interface ElectricalPanelProps {
   equipment: EquipmentLibrary;
   activePanel: SolarPanelSpec;
   summary: SystemElectricalSummary;
+  selectedQuickInvId?: string;
+  onSelectQuickInvId?: (inverterId: string) => void;
   onUpdateAssignments: (assignments: InverterAssignment[], note?: string) => void;
   onUpdateClimate: (climate: SiteClimateConfig) => void;
 }
@@ -27,10 +29,32 @@ export const ElectricalPanel: React.FC<ElectricalPanelProps> = ({
   equipment,
   activePanel,
   summary,
+  selectedQuickInvId,
+  onSelectQuickInvId,
   onUpdateAssignments,
   onUpdateClimate,
 }) => {
-  const [quickInvId, setQuickInvId] = useState(equipment.inverters[0]?.id ?? '');
+  const resolveDefaultInverterId = () => {
+    const assignedId = project.electrical.assignments[0]?.inverterId;
+    if (assignedId && equipment.inverters.some((i) => i.id === assignedId)) {
+      return assignedId;
+    }
+    return equipment.inverters[0]?.id ?? '';
+  };
+
+  const [localQuickInvId, setLocalQuickInvId] = useState<string>(resolveDefaultInverterId);
+  const quickInvId =
+    selectedQuickInvId && equipment.inverters.some((i) => i.id === selectedQuickInvId)
+      ? selectedQuickInvId
+      : equipment.inverters.some((i) => i.id === localQuickInvId)
+        ? localQuickInvId
+        : resolveDefaultInverterId();
+
+  const handleQuickInvChange = (inverterId: string) => {
+    setLocalQuickInvId(inverterId);
+    onSelectQuickInvId?.(inverterId);
+  };
+
   const [targetRatio, setTargetRatio] = useState(1.2);
   const [fetchingClimate, setFetchingClimate] = useState(false);
   const [climateMsg, setClimateMsg] = useState('');
@@ -38,6 +62,7 @@ export const ElectricalPanel: React.FC<ElectricalPanelProps> = ({
   const handleQuickString = () => {
     const inv = equipment.inverters.find((i) => i.id === quickInvId) ?? equipment.inverters[0];
     if (!inv || summary.totalPanels === 0) return;
+    handleQuickInvChange(inv.id);
     const generated = autoConfigureQuickString(
       summary.totalPanels,
       inv,
@@ -55,6 +80,7 @@ export const ElectricalPanel: React.FC<ElectricalPanelProps> = ({
   const handleAddInverter = () => {
     const inv = equipment.inverters.find((i) => i.id === quickInvId) ?? equipment.inverters[0];
     if (!inv) return;
+    handleQuickInvChange(inv.id);
     const dcCable =
       equipment.cables.find((c) => c.category === 'dc-cable' && c.crossSectionMm2 >= 6) ??
       equipment.cables.find((c) => c.category === 'dc-cable');
@@ -64,10 +90,22 @@ export const ElectricalPanel: React.FC<ElectricalPanelProps> = ({
     const vocCold =
       activePanel.vocV * (1 + (activePanel.tempCoeffVocPct / 100) * (project.climate.minTempC - 25));
     const maxSafe = Math.max(1, Math.floor((inv.maxDcVoltageV * 0.95) / vocCold));
+    const usedNumbers = new Set(
+      project.electrical.assignments
+        .map((a) => {
+          const match = /^INV-(\d+)$/i.exec(a.label.trim());
+          return match ? parseInt(match[1], 10) : 0;
+        })
+        .filter((n) => n > 0)
+    );
+    let nextNum = 1;
+    while (usedNumbers.has(nextNum)) {
+      nextNum += 1;
+    }
     const newItem: InverterAssignment = {
       id: `inv-assign-${Date.now()}`,
       inverterId: inv.id,
-      label: `INV-${project.electrical.assignments.length + 1}`,
+      label: `INV-${nextNum}`,
       modulesPerString: Math.min(maxSafe, Math.max(4, Math.round(inv.nominalDcVoltageV / activePanel.vmpV))),
       stringCount: Math.min(inv.mpptCount, 4),
       dcCableId: dcCable?.id ?? '',
@@ -79,6 +117,9 @@ export const ElectricalPanel: React.FC<ElectricalPanelProps> = ({
   };
 
   const handleUpdateItem = (id: string, patch: Partial<InverterAssignment>) => {
+    if (patch.inverterId && project.electrical.assignments[0]?.id === id) {
+      handleQuickInvChange(patch.inverterId);
+    }
     onUpdateAssignments(
       project.electrical.assignments.map((a) => (a.id === id ? {...a, ...patch} : a))
     );
@@ -269,7 +310,7 @@ export const ElectricalPanel: React.FC<ElectricalPanelProps> = ({
         </div>
         <select
           value={quickInvId}
-          onChange={(e) => setQuickInvId(e.target.value)}
+          onChange={(e) => handleQuickInvChange(e.target.value)}
           className="w-full px-2 py-1.5 border border-slate-200 rounded bg-white text-[11px]"
         >
           {equipment.inverters.map((inv) => (
@@ -294,12 +335,18 @@ export const ElectricalPanel: React.FC<ElectricalPanelProps> = ({
           <button
             onClick={handleQuickString}
             disabled={summary.totalPanels === 0}
+            title="Replaces current inverters with auto-sized units of the selected model"
             className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white font-semibold rounded text-[11px]"
           >
             Apply QuickString
           </button>
           <button
             onClick={handleAddInverter}
+            title={
+              previewInv
+                ? `Adds one ${previewInv.brand} ${previewInv.ratedAcPowerKw}kW unit alongside existing inverters`
+                : 'Adds one unit of the selected inverter'
+            }
             className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-semibold rounded text-[11px]"
           >
             <Plus className="w-3 h-3" />

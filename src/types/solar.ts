@@ -53,7 +53,8 @@ export interface SolarPanelSpec {
   tempCoeffPmaxPct: number; // e.g. -0.35 %/°C
   noctC: number; // Nominal operating cell temperature, e.g. 45°C
   maxSystemVoltageV: number; // 1000 or 1500
-  priceUsd: number;
+  pricePkr: number;
+  conversionRateUsed?: number;
   weightKg: number;
   notes: string;
 }
@@ -78,7 +79,8 @@ export interface InverterSpec {
   maxAcCurrentA: number;
   maxEfficiencyPct: number;
   euroEfficiencyPct: number;
-  priceUsd: number;
+  pricePkr: number;
+  conversionRateUsed?: number;
   dimensionsMm: string;
   notes: string;
 }
@@ -93,7 +95,8 @@ export interface CableSpec {
   maxCurrentA: number;
   voltageRatingV: number;
   insulation: string;
-  pricePerMeterUsd: number;
+  pricePerMeterPkr: number;
+  conversionRateUsed?: number;
   notes: string;
 }
 
@@ -104,7 +107,8 @@ export interface AccessorySpec {
   category: 'mounting' | 'accessory';
   unit: string;
   specSummary: string;
-  priceUsd: number;
+  pricePkr: number;
+  conversionRateUsed?: number;
   notes: string;
 }
 
@@ -232,7 +236,9 @@ export interface SolarProject {
   electrical: ElectricalConfig;
   climate: SiteClimateConfig;
   losses: LossFactors;
-  tariffUsdPerKwh: number;
+  currency?: 'PKR' | 'USD';
+  exchangeRateUsed?: number;
+  tariffPkrPerKwh: number;
   mountingId: string;
   notes: string;
   history: ProjectHistoryEntry[];
@@ -257,7 +263,7 @@ export interface SimulationResult {
   avgThermalLossPct: number;
   totalSystemLossPct: number;
   co2OffsetTonsPerYear: number;
-  estimatedAnnualSavingsUsd: number;
+  estimatedAnnualSavingsPkr: number;
   dataSourceLabel: string;
   isMeasured: false;
   lossBreakdown: {

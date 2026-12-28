@@ -1,9 +1,20 @@
 import {DEFAULT_EQUIPMENT_LIBRARY} from '../data/defaultEquipment';
 import {
+  AccessorySpec,
+  CableSpec,
   Customer,
   EquipmentLibrary,
+  InverterSpec,
+  SolarPanelSpec,
   SolarProject,
 } from '../types/solar';
+import {
+  convertUsdRateToPkr,
+  convertUsdToPkr,
+  DEFAULT_CURRENCY,
+  DEFAULT_USD_TO_PKR_RATE,
+  getStoredUsdToPkrRate,
+} from './currency';
 import {autoConfigureQuickString} from './electricalCalc';
 import {autoFillRoofPanels, buildRectangleRoof} from './solarGeo';
 import {estimateClimateFromLatitude} from './solarSim';
@@ -13,15 +24,205 @@ const STORAGE_KEYS = {
   customers: 'msd_customers_v1',
   equipment: 'msd_equipment_v1',
   pin: 'msd_access_pin_v1',
+  legacyUsdBackup: 'msd_legacy_usd_backup_v1',
 };
 
 export interface FullBackupPayload {
   app: 'Shahid Electrical Solar Energy' | 'MY SOLAR DESIGNER';
   exportedAt: string;
   version: number;
+  currency?: 'PKR' | 'USD';
+  usdToPkrRateUsed?: number;
   projects: SolarProject[];
   customers: Customer[];
   equipment: EquipmentLibrary;
+}
+
+export interface CurrencyMigrationSummary {
+  migrated: boolean;
+  rate: number;
+  convertedProjects: number;
+  convertedPanels: number;
+  convertedInverters: number;
+  convertedCables: number;
+  convertedAccessories: number;
+  backupSaved: boolean;
+  migratedAt: string;
+}
+
+function toFiniteNumber(val: unknown, fallback: number = 0): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/**
+ * Safely migrate legacy USD equipment & project records to PKR using USD_TO_PKR_RATE.
+ * - Never double-converts already migrated PKR records (checks explicit legacy USD fields or currency === 'USD').
+ * - Removes deprecated USD keys from migrated objects so subsequent loads are idempotent.
+ * - Preserves all customer data, roof geometry, panels, electrical stringing, climate, losses, notes, and history.
+ */
+export function migrateWorkspaceToPkr(
+  rawProjects: unknown[],
+  rawEquipment: unknown,
+  rate: number = getStoredUsdToPkrRate()
+): {
+  projects: SolarProject[];
+  equipment: EquipmentLibrary;
+  summary: CurrencyMigrationSummary;
+} {
+  let convertedProjects = 0;
+  let convertedPanels = 0;
+  let convertedInverters = 0;
+  let convertedCables = 0;
+  let convertedAccessories = 0;
+
+  const eq = (rawEquipment ?? {}) as {
+    panels?: Record<string, unknown>[];
+    inverters?: Record<string, unknown>[];
+    cables?: Record<string, unknown>[];
+    accessories?: Record<string, unknown>[];
+  };
+
+  const panels: SolarPanelSpec[] = (eq.panels ?? []).map((item) => {
+    const hasPkr = typeof item.pricePkr === 'number' && Number.isFinite(item.pricePkr);
+    const hasUsd = typeof item.priceUsd === 'number' && Number.isFinite(item.priceUsd);
+    const clone = {...item} as Record<string, unknown>;
+    if (!hasPkr && hasUsd) {
+      clone.pricePkr = convertUsdToPkr(item.priceUsd as number, rate);
+      clone.conversionRateUsed = rate;
+      convertedPanels += 1;
+    } else if (!hasPkr) {
+      clone.pricePkr = 0;
+    }
+    delete clone.priceUsd;
+    return clone as unknown as SolarPanelSpec;
+  });
+
+  const inverters: InverterSpec[] = (eq.inverters ?? []).map((item) => {
+    const hasPkr = typeof item.pricePkr === 'number' && Number.isFinite(item.pricePkr);
+    const hasUsd = typeof item.priceUsd === 'number' && Number.isFinite(item.priceUsd);
+    const clone = {...item} as Record<string, unknown>;
+    if (!hasPkr && hasUsd) {
+      clone.pricePkr = convertUsdToPkr(item.priceUsd as number, rate);
+      clone.conversionRateUsed = rate;
+      convertedInverters += 1;
+    } else if (!hasPkr) {
+      clone.pricePkr = 0;
+    }
+    delete clone.priceUsd;
+    return clone as unknown as InverterSpec;
+  });
+
+  const cables: CableSpec[] = (eq.cables ?? []).map((item) => {
+    const hasPkr = typeof item.pricePerMeterPkr === 'number' && Number.isFinite(item.pricePerMeterPkr);
+    const hasUsd = typeof item.pricePerMeterUsd === 'number' && Number.isFinite(item.pricePerMeterUsd);
+    const clone = {...item} as Record<string, unknown>;
+    if (!hasPkr && hasUsd) {
+      clone.pricePerMeterPkr = convertUsdRateToPkr(item.pricePerMeterUsd as number, rate);
+      clone.conversionRateUsed = rate;
+      convertedCables += 1;
+    } else if (!hasPkr) {
+      clone.pricePerMeterPkr = 0;
+    }
+    delete clone.pricePerMeterUsd;
+    return clone as unknown as CableSpec;
+  });
+
+  const accessories: AccessorySpec[] = (eq.accessories ?? []).map((item) => {
+    const hasPkr = typeof item.pricePkr === 'number' && Number.isFinite(item.pricePkr);
+    const hasUsd = typeof item.priceUsd === 'number' && Number.isFinite(item.priceUsd);
+    const isPerWp = String(item.unit ?? '').toLowerCase().includes('wp');
+    const clone = {...item} as Record<string, unknown>;
+    if (!hasPkr && hasUsd) {
+      clone.pricePkr = isPerWp
+        ? convertUsdRateToPkr(item.priceUsd as number, rate)
+        : convertUsdToPkr(item.priceUsd as number, rate);
+      clone.conversionRateUsed = rate;
+      convertedAccessories += 1;
+    } else if (!hasPkr) {
+      clone.pricePkr = 0;
+    }
+    delete clone.priceUsd;
+    return clone as unknown as AccessorySpec;
+  });
+
+  const projects: SolarProject[] = (rawProjects ?? []).map((raw) => {
+    const p = {...(raw as Record<string, unknown>)} as Record<string, unknown>;
+    const hasPkr = typeof p.tariffPkrPerKwh === 'number' && Number.isFinite(p.tariffPkrPerKwh);
+    const hasUsd = typeof p.tariffUsdPerKwh === 'number' && Number.isFinite(p.tariffUsdPerKwh);
+    const explicitUsd = p.currency === 'USD';
+
+    const alreadyConverted =
+      typeof p.exchangeRateUsed === 'number' && Number.isFinite(p.exchangeRateUsed);
+
+    if (hasUsd && (!hasPkr || explicitUsd)) {
+      p.tariffPkrPerKwh = convertUsdRateToPkr(p.tariffUsdPerKwh as number, rate);
+      p.currency = DEFAULT_CURRENCY;
+      p.exchangeRateUsed = rate;
+      convertedProjects += 1;
+    } else if (explicitUsd && hasPkr && !alreadyConverted) {
+      p.tariffPkrPerKwh = convertUsdRateToPkr(p.tariffPkrPerKwh as number, rate);
+      p.currency = DEFAULT_CURRENCY;
+      p.exchangeRateUsed = rate;
+      convertedProjects += 1;
+    } else {
+      if (!hasPkr) p.tariffPkrPerKwh = convertUsdRateToPkr(0.12, rate);
+      else p.tariffPkrPerKwh = toFiniteNumber(p.tariffPkrPerKwh, convertUsdRateToPkr(0.12, rate));
+      p.currency = DEFAULT_CURRENCY;
+    }
+    delete p.tariffUsdPerKwh;
+    return p as unknown as SolarProject;
+  });
+
+  const migrated =
+    convertedProjects > 0 ||
+    convertedPanels > 0 ||
+    convertedInverters > 0 ||
+    convertedCables > 0 ||
+    convertedAccessories > 0;
+
+  return {
+    projects,
+    equipment: {panels, inverters, cables, accessories},
+    summary: {
+      migrated,
+      rate,
+      convertedProjects,
+      convertedPanels,
+      convertedInverters,
+      convertedCables,
+      convertedAccessories,
+      backupSaved: false,
+      migratedAt: new Date().toISOString(),
+    },
+  };
+}
+
+export function hasLegacyUsdBackup(): boolean {
+  try {
+    return Boolean(localStorage.getItem(STORAGE_KEYS.legacyUsdBackup));
+  } catch {
+    return false;
+  }
+}
+
+export function exportLegacyUsdBackupJson(): boolean {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.legacyUsdBackup);
+    if (!raw) return false;
+    const blob = new Blob([raw], {type: 'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `shahid-solar-pre-pkr-usd-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function createSampleData(): {
@@ -206,7 +407,9 @@ export function createSampleData(): {
         availabilityPct: 1.0,
         albedo: 0.25,
       },
-      tariffUsdPerKwh: 0.12,
+      currency: DEFAULT_CURRENCY,
+      exchangeRateUsed: DEFAULT_USD_TO_PKR_RATE,
+      tariffPkrPerKwh: convertUsdRateToPkr(0.12, DEFAULT_USD_TO_PKR_RATE),
       mountingId: equipment.accessories[0].id,
       notes: 'Designed for high-irradiance metal sheet warehouse roof with 1.5 m fire walkway setback.',
       history: [
@@ -252,7 +455,9 @@ export function createSampleData(): {
         availabilityPct: 1.0,
         albedo: 0.22,
       },
-      tariffUsdPerKwh: 0.15,
+      currency: DEFAULT_CURRENCY,
+      exchangeRateUsed: DEFAULT_USD_TO_PKR_RATE,
+      tariffPkrPerKwh: convertUsdRateToPkr(0.15, DEFAULT_USD_TO_PKR_RATE),
       mountingId: equipment.accessories[0].id,
       notes: 'Consider quarterly water cleaning schedule due to industrial dust soiling.',
       history: [
@@ -292,7 +497,9 @@ export function createSampleData(): {
         availabilityPct: 0.8,
         albedo: 0.3,
       },
-      tariffUsdPerKwh: 0.11,
+      currency: DEFAULT_CURRENCY,
+      exchangeRateUsed: DEFAULT_USD_TO_PKR_RATE,
+      tariffPkrPerKwh: convertUsdRateToPkr(0.11, DEFAULT_USD_TO_PKR_RATE),
       mountingId: equipment.accessories[1].id,
       notes: 'Ballasted non-penetrating layout verified for flat membrane roof.',
       history: [
@@ -313,6 +520,7 @@ export function loadWorkspaceData(): {
   projects: SolarProject[];
   customers: Customer[];
   equipment: EquipmentLibrary;
+  migrationNotice?: CurrencyMigrationSummary;
 } {
   try {
     const rawP = localStorage.getItem(STORAGE_KEYS.projects);
@@ -320,18 +528,54 @@ export function loadWorkspaceData(): {
     const rawE = localStorage.getItem(STORAGE_KEYS.equipment);
 
     if (rawP && rawC && rawE) {
-      const projects = JSON.parse(rawP) as SolarProject[];
+      const parsedProjects = JSON.parse(rawP) as unknown[];
       const customers = JSON.parse(rawC) as Customer[];
-      const equipment = JSON.parse(rawE) as EquipmentLibrary;
+      const parsedEquipment = JSON.parse(rawE) as Record<string, unknown>;
       if (
-        Array.isArray(projects) &&
+        Array.isArray(parsedProjects) &&
         Array.isArray(customers) &&
-        Array.isArray(equipment?.panels) &&
-        equipment.panels.length > 0 &&
-        Array.isArray(equipment?.inverters) &&
-        Array.isArray(equipment?.cables) &&
-        Array.isArray(equipment?.accessories)
+        Array.isArray(parsedEquipment?.panels) &&
+        parsedEquipment.panels.length > 0 &&
+        Array.isArray(parsedEquipment?.inverters) &&
+        Array.isArray(parsedEquipment?.cables) &&
+        Array.isArray(parsedEquipment?.accessories)
       ) {
+        const activeRate = getStoredUsdToPkrRate();
+        const {projects, equipment, summary} = migrateWorkspaceToPkr(
+          parsedProjects,
+          parsedEquipment,
+          activeRate
+        );
+        if (summary.migrated) {
+          let backupSaved = false;
+          try {
+            if (!localStorage.getItem(STORAGE_KEYS.legacyUsdBackup)) {
+              const snapshot: FullBackupPayload = {
+                app: 'Shahid Electrical Solar Energy',
+                exportedAt: summary.migratedAt,
+                version: 1,
+                currency: 'USD',
+                usdToPkrRateUsed: activeRate,
+                projects: parsedProjects as SolarProject[],
+                customers,
+                equipment: parsedEquipment as unknown as EquipmentLibrary,
+              };
+              localStorage.setItem(STORAGE_KEYS.legacyUsdBackup, JSON.stringify(snapshot));
+            }
+            backupSaved = true;
+          } catch {
+            backupSaved = false;
+          }
+          // Save converted PKR values only after attempting the read-only safety snapshot
+          saveProjects(projects);
+          saveEquipment(equipment);
+          return {
+            projects,
+            customers,
+            equipment,
+            migrationNotice: {...summary, backupSaved},
+          };
+        }
         return {projects, customers, equipment};
       }
     }
@@ -384,7 +628,9 @@ export function exportFullBackupJson(
   const payload: FullBackupPayload = {
     app: 'Shahid Electrical Solar Energy',
     exportedAt: new Date().toISOString(),
-    version: 1,
+    version: 2,
+    currency: DEFAULT_CURRENCY,
+    usdToPkrRateUsed: getStoredUsdToPkrRate(),
     projects,
     customers,
     equipment,
