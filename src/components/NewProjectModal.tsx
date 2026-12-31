@@ -13,6 +13,7 @@ import {
   GeocodingSuggestion,
   parseDirectCoordinates,
   parseMapUrl,
+  resolveShortMapUrl,
   searchLocations,
 } from '../utils/geocoding';
 
@@ -47,6 +48,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const [roofLengthM, setRoofLengthM] = useState(25);
   const [showUrlBox, setShowUrlBox] = useState(false);
   const [mapUrlInput, setMapUrlInput] = useState('');
+  const [resolvingUrl, setResolvingUrl] = useState(false);
   const [urlStatus, setUrlStatus] = useState<{kind: 'ok' | 'warn'; text: string; openUrl?: string} | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const skipNextAutoRef = useRef(false);
@@ -95,11 +97,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       if (parsedLink.isShortUrl) {
         setSearchError('');
         setSearchNotice('');
-        setUrlStatus({
-          kind: 'warn',
-          text: 'Short Google Maps link cannot be expanded automatically inside a static browser app. Click "Open in Google Maps" below, copy the FULL address-bar link (containing @lat,lng or !3d...!4d...), and paste it here. Project creation is paused so it will not open Dubai.',
-          openUrl: parsedLink.safeOpenUrl,
-        });
+        resolveShortAndApply(q, parsedLink.safeOpenUrl);
         return;
       }
       if (parsedLink.coords) {
@@ -168,6 +166,79 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locationQuery]);
 
+  const applyParsedMapUrlResult = (parsed: NonNullable<ReturnType<typeof parseMapUrl>>, resolvedSource?: string) => {
+    if (parsed.coords) {
+      setCenter(parsed.coords);
+      setRecommendedZoom(parsed.recommendedZoom);
+      const nextLabel =
+        parsed.label || `${parsed.coords.lat.toFixed(5)}, ${parsed.coords.lng.toFixed(5)}`;
+      setLocationName(nextLabel);
+      if (resolvedSource) {
+        setMapUrlInput(resolvedSource);
+      }
+      setSearchError('');
+      setSearchNotice('');
+      setGeoResults([]);
+      const coordText = `${parsed.coords.lat.toFixed(6)}, ${parsed.coords.lng.toFixed(6)}`;
+      setUrlStatus({
+        kind: 'ok',
+        text: parsed.isExactPin
+          ? `Exact pin loaded${parsed.label ? `: ${parsed.label}` : ''} (${coordText}). Ready to create project.`
+          : `Map center loaded${parsed.label ? `: ${parsed.label}` : ''} (${coordText}) — verify the pin on the exact roof after opening.`,
+      });
+      return true;
+    }
+    return false;
+  };
+
+  const resolveShortAndApply = async (
+    shortUrl: string,
+    safeOpenUrl?: string
+  ): Promise<{ok: boolean; coords?: LatLng; label?: string | null; zoom?: number}> => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setResolvingUrl(true);
+    setUrlStatus({
+      kind: 'ok',
+      text: 'Resolving short Google Maps link...',
+    });
+    try {
+      const resolved = await resolveShortMapUrl(shortUrl, ctrl.signal);
+      if (ctrl.signal.aborted) return {ok: false};
+      if (resolved.ok && resolved.resolvedUrl) {
+        const parsedResolved = parseMapUrl(resolved.resolvedUrl);
+        if (parsedResolved?.coords) {
+          applyParsedMapUrlResult(parsedResolved, resolved.resolvedUrl);
+          return {
+            ok: true,
+            coords: parsedResolved.coords,
+            label: parsedResolved.label,
+            zoom: parsedResolved.recommendedZoom,
+          };
+        }
+        if (parsedResolved?.queryText) {
+          setLocationQuery(parsedResolved.queryText);
+          setUrlStatus({
+            kind: 'ok',
+            text: `Resolved link place: "${parsedResolved.queryText}" — searching map...`,
+          });
+          return {ok: false};
+        }
+      }
+      setUrlStatus({
+        kind: 'warn',
+        text:
+          resolved.error ||
+          'Could not expand this short link automatically. Click "Open in Google Maps" below, copy the full address-bar URL (with @lat,lng or !3d...!4d...), and paste it here. Project creation is paused so it will not open Dubai.',
+        openUrl: safeOpenUrl,
+      });
+      return {ok: false};
+    } finally {
+      if (!ctrl.signal.aborted) setResolvingUrl(false);
+    }
+  };
+
   const applyMapUrl = async (rawInput?: string) => {
     const raw = (rawInput ?? mapUrlInput).trim();
     if (!raw) return;
@@ -176,6 +247,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     if (direct) {
       setCenter(direct);
       setRecommendedZoom(19);
+      setLocationName(`${direct.lat.toFixed(5)}, ${direct.lng.toFixed(5)}`);
       setSearchError('');
       setSearchNotice('');
       setUrlStatus({
@@ -195,32 +267,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     }
 
     if (parsed.isShortUrl) {
-      setUrlStatus({
-        kind: 'warn',
-        text: 'Short link (maps.app.goo.gl) cannot be expanded automatically inside a static browser app. Click "Open in Google Maps" below, copy the full address-bar URL (with @lat,lng or !3d...!4d...), or right-click the pin to copy coordinates and paste them here.',
-        openUrl: parsed.safeOpenUrl,
-      });
+      await resolveShortAndApply(raw, parsed.safeOpenUrl);
       return;
     }
 
-    if (parsed.coords) {
-      setCenter(parsed.coords);
-      setRecommendedZoom(parsed.recommendedZoom);
-      if (parsed.label) {
-        setLocationName(parsed.label);
-      } else {
-        setLocationName(`${parsed.coords.lat.toFixed(5)}, ${parsed.coords.lng.toFixed(5)}`);
-      }
-      setSearchError('');
-      setSearchNotice('');
-      setGeoResults([]);
-      const coordText = `${parsed.coords.lat.toFixed(6)}, ${parsed.coords.lng.toFixed(6)}`;
-      setUrlStatus({
-        kind: 'ok',
-        text: parsed.isExactPin
-          ? `Exact pin loaded${parsed.label ? `: ${parsed.label}` : ''} (${coordText}). Ready to create project.`
-          : `Map center loaded${parsed.label ? `: ${parsed.label}` : ''} (${coordText}) — verify the pin on the exact roof after opening.`,
-      });
+    if (applyParsedMapUrlResult(parsed, raw)) {
       return;
     }
 
@@ -271,11 +322,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || resolvingUrl) return;
 
-    // Resolve any pending URL or coordinates synchronously BEFORE creating project
+    // Resolve any pending URL or coordinates BEFORE creating project
     let effectiveCenter = center;
     let effectiveLocationName = locationName;
     let effectiveZoom = recommendedZoom;
@@ -294,14 +345,16 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
         if (parsed) {
           if (parsed.isShortUrl) {
             setShowUrlBox(true);
-            setUrlStatus({
-              kind: 'warn',
-              text: 'Cannot create project yet: this is a short Google Maps link (maps.app.goo.gl). Click "Open in Google Maps" below, copy the FULL address-bar link (containing @lat,lng or !3d...!4d...), and paste it here so the project opens at the exact roof — not Dubai.',
-              openUrl: parsed.safeOpenUrl,
-            });
-            return;
-          }
-          if (parsed.coords) {
+            const resolved = await resolveShortAndApply(rawUrlCandidate, parsed.safeOpenUrl);
+            if (!resolved.ok || !resolved.coords) {
+              return;
+            }
+            effectiveCenter = resolved.coords;
+            effectiveZoom = resolved.zoom ?? 19;
+            effectiveLocationName =
+              resolved.label ||
+              `${resolved.coords.lat.toFixed(5)}, ${resolved.coords.lng.toFixed(5)}`;
+          } else if (parsed.coords) {
             effectiveCenter = parsed.coords;
             effectiveZoom = parsed.recommendedZoom;
             effectiveLocationName =
@@ -565,10 +618,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                   />
                   <button
                     type="button"
+                    disabled={resolvingUrl}
                     onClick={() => applyMapUrl()}
-                    className="px-3 py-1.5 font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap text-[11.5px]"
+                    className="px-3 py-1.5 font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-md whitespace-nowrap text-[11.5px]"
                   >
-                    Use URL
+                    {resolvingUrl ? 'Resolving...' : 'Use URL'}
                   </button>
                 </div>
                 {urlStatus && (
@@ -740,9 +794,10 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           </button>
           <button
             type="submit"
-            className="px-4 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-md"
+            disabled={resolvingUrl}
+            className="px-4 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-60 rounded-md"
           >
-            Create & Open Designer
+            {resolvingUrl ? 'Resolving Link...' : 'Create & Open Designer'}
           </button>
         </div>
       </form>

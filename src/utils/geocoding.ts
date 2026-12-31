@@ -611,6 +611,57 @@ export function parseMapUrl(raw: string): MapUrlParseResult | null {
  * Normalize common Pakistani abbreviations and spelling variations
  * while keeping worldwide addresses unaffected.
  */
+/**
+ * Attempt to expand a shortened Google Maps link (e.g. maps.app.goo.gl / goo.gl/maps)
+ * via the local /api/resolve-map-url endpoint. Returns { ok: false } gracefully when
+ * deployed as a pure static site (e.g. GitHub Pages) with no backend server.
+ */
+export async function resolveShortMapUrl(
+  shortUrl: string,
+  parentSignal?: AbortSignal
+): Promise<{ok: boolean; resolvedUrl?: string; error?: string}> {
+  const {signal, cleanup} = withTimeoutSignal(parentSignal, 7000);
+  try {
+    const res = await fetch('/api/resolve-map-url', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url: shortUrl.trim()}),
+      signal,
+    });
+    if (!res.ok) {
+      let msg = '';
+      try {
+        const body = (await res.json()) as {error?: string};
+        msg = body?.error ?? '';
+      } catch {
+        msg = '';
+      }
+      return {
+        ok: false,
+        error:
+          msg ||
+          'Short link auto-expansion is unavailable on static hosting. Open the link in Google Maps and paste the full address-bar URL.',
+      };
+    }
+    const data = (await res.json()) as {ok?: boolean; resolvedUrl?: string; error?: string};
+    if (data?.ok && data.resolvedUrl) {
+      return {ok: true, resolvedUrl: data.resolvedUrl};
+    }
+    return {
+      ok: false,
+      error: data?.error || 'Could not resolve this short Google Maps link.',
+    };
+  } catch {
+    return {
+      ok: false,
+      error:
+        'Short link auto-expansion is unavailable right now (static host or offline). Open the link in Google Maps and paste the full address-bar URL.',
+    };
+  } finally {
+    cleanup();
+  }
+}
+
 export function normalizePakistaniAddress(raw: string): string {
   let q = raw.trim().replace(/\s+/g, ' ');
 
