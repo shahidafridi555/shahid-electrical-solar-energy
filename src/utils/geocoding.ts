@@ -9,7 +9,7 @@ export type LocationAccuracy =
   | 'block_area'
   | 'city_region';
 
-export type GeocodingProvider = 'coordinates' | 'photon' | 'nominatim';
+export type GeocodingProvider = 'coordinates' | 'map_url' | 'photon' | 'nominatim';
 
 export interface GeocodingSuggestion {
   id: string;
@@ -193,6 +193,418 @@ export function parseDirectCoordinates(raw: string): LatLng | null {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
   return {lat, lng};
+}
+
+export interface MapUrlParseResult {
+  isMapUrl: boolean;
+  isShortUrl: boolean;
+  safeOpenUrl?: string;
+  coords: LatLng | null;
+  isExactPin: boolean;
+  label: string | null;
+  queryText: string | null;
+  recommendedZoom: number;
+  providerName: string;
+}
+
+const SAFE_MAP_HOSTS = new Set([
+  'maps.app.goo.gl',
+  'goo.gl',
+  'g.co',
+  'app.goo.gl',
+  'google.com',
+  'www.google.com',
+  'maps.google.com',
+  'google.com.pk',
+  'www.google.com.pk',
+  'openstreetmap.org',
+  'www.openstreetmap.org',
+  'maps.apple.com',
+  'bing.com',
+  'www.bing.com',
+  'waze.com',
+  'www.waze.com',
+]);
+
+function isValidLatLng(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text.replace(/\+/g, ' '));
+  } catch {
+    return text.replace(/\+/g, ' ');
+  }
+}
+
+function extractFirstUrlOrGeo(raw: string): string | null {
+  const trimmed = raw.trim();
+  const geoMatch = trimmed.match(/\bgeo:(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/i);
+  if (geoMatch) return geoMatch[0];
+  const urlMatch = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
+  if (urlMatch) return urlMatch[0];
+  return null;
+}
+
+function parseCoordsPair(raw: string | null | undefined): LatLng | null {
+  if (!raw) return null;
+  const decoded = safeDecode(raw).trim();
+  const m = decoded.match(/(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)/);
+  if (!m) return null;
+  const lat = parseFloat(m[1]);
+  const lng = parseFloat(m[2]);
+  return isValidLatLng(lat, lng) ? {lat, lng} : null;
+}
+
+function extractZoomFromGoogleUrl(rawUrl: string): number {
+  const zMatch = rawUrl.match(/@-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?,(\d{1,2}(?:\.\d+)?)z/i);
+  if (zMatch) {
+    const z = Math.round(parseFloat(zMatch[1]));
+    if (Number.isFinite(z)) return Math.min(20, Math.max(15, z));
+  }
+  const mMatch = rawUrl.match(/@-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?,(\d+(?:\.\d+)?)m/i);
+  if (mMatch) {
+    const meters = parseFloat(mMatch[1]);
+    if (meters <= 250) return 20;
+    if (meters <= 600) return 19;
+    if (meters <= 1500) return 18;
+    return 17;
+  }
+  return 19;
+}
+
+function getSafeMapOpenUrl(urlObj: URL): string | undefined {
+  if (urlObj.protocol !== 'https:' && urlObj.protocol !== 'http:') return undefined;
+  const host = urlObj.hostname.toLowerCase();
+  if (SAFE_MAP_HOSTS.has(host) || host.endsWith('.google.com') || host.endsWith('.google.com.pk')) {
+    return urlObj.toString();
+  }
+  return undefined;
+}
+
+/**
+ * Parse pasted Google Maps, OpenStreetMap, Apple Maps, Bing Maps, Waze, or geo: links.
+ * Prioritizes exact pin coordinates (!3d/!4d) over viewport center (@lat,lng) in Google Maps URLs.
+ * Detects short share links (maps.app.goo.gl / goo.gl/maps) that browsers cannot unshorten due to CORS.
+ */
+export function parseMapUrl(raw: string): MapUrlParseResult | null {
+  const candidate = extractFirstUrlOrGeo(raw);
+  if (!candidate) return null;
+
+  // Handle geo:lat,lng URIs (Android / WhatsApp)
+  if (/^geo:/i.test(candidate)) {
+    const coords = parseCoordsPair(candidate.slice(4));
+    if (!coords) return null;
+    return {
+      isMapUrl: true,
+      isShortUrl: false,
+      coords,
+      isExactPin: true,
+      label: null,
+      queryText: null,
+      recommendedZoom: 19,
+      providerName: 'Geo URI',
+    };
+  }
+
+  let urlObj: URL;
+  try {
+    urlObj = new URL(candidate);
+  } catch {
+    return null;
+  }
+
+  const host = urlObj.hostname.toLowerCase();
+  const fullStr = urlObj.toString();
+  const safeOpenUrl = getSafeMapOpenUrl(urlObj);
+
+  const isShortHost =
+    host === 'maps.app.goo.gl' ||
+    host === 'app.goo.gl' ||
+    (host === 'goo.gl' && urlObj.pathname.startsWith('/maps')) ||
+    (host === 'g.co' && urlObj.pathname.startsWith('/maps'));
+
+  if (isShortHost) {
+    return {
+      isMapUrl: true,
+      isShortUrl: true,
+      safeOpenUrl,
+      coords: null,
+      isExactPin: false,
+      label: null,
+      queryText: null,
+      recommendedZoom: 19,
+      providerName: 'Google Maps Short Link',
+    };
+  }
+
+  const isGoogleMaps =
+    host === 'maps.google.com' ||
+    ((host.includes('google.') || host === 'www.google.com') &&
+      (urlObj.pathname.includes('/maps') ||
+        urlObj.searchParams.has('q') ||
+        urlObj.searchParams.has('query') ||
+        urlObj.searchParams.has('ll')));
+
+  if (isGoogleMaps) {
+    let label: string | null = null;
+    let queryText: string | null = null;
+    const recommendedZoom = extractZoomFromGoogleUrl(fullStr);
+
+    // Extract place name from /maps/place/<Name>/...
+    const placeMatch = urlObj.pathname.match(/\/maps\/place\/([^/]+)/i);
+    if (placeMatch?.[1]) {
+      const decodedName = safeDecode(placeMatch[1]).replace(/\s+/g, ' ').trim();
+      if (decodedName && !parseDirectCoordinates(decodedName)) {
+        label = decodedName;
+        queryText = decodedName;
+      }
+    }
+
+    // Extract search query text from /maps/search/<Query>/...
+    if (!queryText) {
+      const searchMatch = urlObj.pathname.match(/\/maps\/search\/([^/]+)/i);
+      if (searchMatch?.[1]) {
+        const decodedSearch = safeDecode(searchMatch[1]).replace(/\s+/g, ' ').trim();
+        if (decodedSearch && !parseDirectCoordinates(decodedSearch)) {
+          queryText = decodedSearch;
+          label = decodedSearch;
+        }
+      }
+    }
+
+    // Priority 1: Exact pinned coordinates (!3d<lat>!4d<lng>) — use last occurrence
+    const exactMatches = [...fullStr.matchAll(/!3d(-?\d{1,2}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/g)];
+    if (exactMatches.length > 0) {
+      const last = exactMatches[exactMatches.length - 1];
+      const lat = parseFloat(last[1]);
+      const lng = parseFloat(last[2]);
+      if (isValidLatLng(lat, lng)) {
+        return {
+          isMapUrl: true,
+          isShortUrl: false,
+          safeOpenUrl,
+          coords: {lat, lng},
+          isExactPin: true,
+          label,
+          queryText: null,
+          recommendedZoom,
+          providerName: 'Google Maps Link',
+        };
+      }
+    }
+
+    // Priority 2: Coordinates in query parameters (?query=, ?q=, ?ll=, ?destination=, ?center=, ?daddr=, ?viewpoint=)
+    for (const key of ['query', 'q', 'll', 'destination', 'center', 'daddr', 'saddr', 'origin', 'viewpoint']) {
+      const val = urlObj.searchParams.get(key);
+      if (!val) continue;
+      const directCoords = parseDirectCoordinates(safeDecode(val));
+      if (directCoords) {
+        return {
+          isMapUrl: true,
+          isShortUrl: false,
+          safeOpenUrl,
+          coords: directCoords,
+          isExactPin: true,
+          label,
+          queryText: null,
+          recommendedZoom,
+          providerName: 'Google Maps Link',
+        };
+      }
+      if (!queryText && val.trim().length >= 3) {
+        queryText = safeDecode(val).trim();
+        if (!label) label = queryText;
+      }
+    }
+
+    // Priority 3: /maps/dir/.../lat,lng or /maps/search/lat,lng
+    const pathCoordMatch = urlObj.pathname.match(/\/(-?\d{1,2}\.\d{3,}),\s*(-?\d{1,3}\.\d{3,})/);
+    if (pathCoordMatch) {
+      const lat = parseFloat(pathCoordMatch[1]);
+      const lng = parseFloat(pathCoordMatch[2]);
+      if (isValidLatLng(lat, lng)) {
+        return {
+          isMapUrl: true,
+          isShortUrl: false,
+          safeOpenUrl,
+          coords: {lat, lng},
+          isExactPin: true,
+          label,
+          queryText: null,
+          recommendedZoom,
+          providerName: 'Google Maps Link',
+        };
+      }
+    }
+
+    // Priority 4: Viewport center coordinates (@lat,lng,zoom)
+    const atMatch = fullStr.match(/@(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
+    if (atMatch) {
+      const lat = parseFloat(atMatch[1]);
+      const lng = parseFloat(atMatch[2]);
+      if (isValidLatLng(lat, lng)) {
+        return {
+          isMapUrl: true,
+          isShortUrl: false,
+          safeOpenUrl,
+          coords: {lat, lng},
+          isExactPin: false,
+          label,
+          queryText: null,
+          recommendedZoom,
+          providerName: 'Google Maps Link',
+        };
+      }
+    }
+
+    return {
+      isMapUrl: true,
+      isShortUrl: false,
+      safeOpenUrl,
+      coords: null,
+      isExactPin: false,
+      label,
+      queryText,
+      recommendedZoom: 18,
+      providerName: 'Google Maps Link',
+    };
+  }
+
+  // OpenStreetMap URLs
+  if (host.includes('openstreetmap.org')) {
+    const mlat = urlObj.searchParams.get('mlat');
+    const mlon = urlObj.searchParams.get('mlon');
+    if (mlat && mlon) {
+      const lat = parseFloat(mlat);
+      const lng = parseFloat(mlon);
+      if (isValidLatLng(lat, lng)) {
+        return {
+          isMapUrl: true,
+          isShortUrl: false,
+          safeOpenUrl,
+          coords: {lat, lng},
+          isExactPin: true,
+          label: null,
+          queryText: null,
+          recommendedZoom: 19,
+          providerName: 'OpenStreetMap Link',
+        };
+      }
+    }
+    const hashMatch = urlObj.hash.match(/#map=(\d{1,2})\/(-?\d{1,2}(?:\.\d+)?)\/(-?\d{1,3}(?:\.\d+)?)/);
+    if (hashMatch) {
+      const zoom = Math.min(20, Math.max(15, parseInt(hashMatch[1], 10) || 19));
+      const lat = parseFloat(hashMatch[2]);
+      const lng = parseFloat(hashMatch[3]);
+      if (isValidLatLng(lat, lng)) {
+        return {
+          isMapUrl: true,
+          isShortUrl: false,
+          safeOpenUrl,
+          coords: {lat, lng},
+          isExactPin: false,
+          label: null,
+          queryText: null,
+          recommendedZoom: zoom,
+          providerName: 'OpenStreetMap Link',
+        };
+      }
+    }
+  }
+
+  // Apple Maps URLs
+  if (host === 'maps.apple.com') {
+    const coords = parseCoordsPair(urlObj.searchParams.get('ll') ?? urlObj.searchParams.get('sll'));
+    const qText = urlObj.searchParams.get('q');
+    if (coords) {
+      return {
+        isMapUrl: true,
+        isShortUrl: false,
+        safeOpenUrl,
+        coords,
+        isExactPin: true,
+        label: qText ? safeDecode(qText).trim() : null,
+        queryText: null,
+        recommendedZoom: 19,
+        providerName: 'Apple Maps Link',
+      };
+    }
+  }
+
+  // Bing Maps URLs (?cp=lat~lng or ?sp=point.lat_lng_Label)
+  if (host.includes('bing.com') && urlObj.pathname.includes('/maps')) {
+    const sp = urlObj.searchParams.get('sp');
+    if (sp) {
+      const spMatch = sp.match(/point\.(-?\d{1,2}(?:\.\d+)?)_(-?\d{1,3}(?:\.\d+)?)(?:_(.*))?/i);
+      if (spMatch) {
+        const lat = parseFloat(spMatch[1]);
+        const lng = parseFloat(spMatch[2]);
+        if (isValidLatLng(lat, lng)) {
+          return {
+            isMapUrl: true,
+            isShortUrl: false,
+            safeOpenUrl,
+            coords: {lat, lng},
+            isExactPin: true,
+            label: spMatch[3] ? safeDecode(spMatch[3]).trim() : null,
+            queryText: null,
+            recommendedZoom: 19,
+            providerName: 'Bing Maps Link',
+          };
+        }
+      }
+    }
+    const cp = urlObj.searchParams.get('cp');
+    if (cp) {
+      const parts = cp.split('~');
+      if (parts.length === 2) {
+        const lat = parseFloat(parts[0]);
+        const lng = parseFloat(parts[1]);
+        if (isValidLatLng(lat, lng)) {
+          return {
+            isMapUrl: true,
+            isShortUrl: false,
+            safeOpenUrl,
+            coords: {lat, lng},
+            isExactPin: false,
+            label: null,
+            queryText: null,
+            recommendedZoom: 19,
+            providerName: 'Bing Maps Link',
+          };
+        }
+      }
+    }
+  }
+
+  // Waze URLs (?ll=lat,lng)
+  if (host.includes('waze.com')) {
+    const coords = parseCoordsPair(urlObj.searchParams.get('ll'));
+    if (coords) {
+      return {
+        isMapUrl: true,
+        isShortUrl: false,
+        safeOpenUrl,
+        coords,
+        isExactPin: true,
+        label: null,
+        queryText: null,
+        recommendedZoom: 19,
+        providerName: 'Waze Link',
+      };
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -836,9 +1248,68 @@ export async function searchLocations(
     };
   }
 
+  // 1b. Pasted Map URL (Google Maps, OpenStreetMap, Apple, Bing, Waze, geo:)
+  let effectiveQuery = trimmed;
+  const parsedUrl = parseMapUrl(trimmed);
+  if (parsedUrl) {
+    if (parsedUrl.isShortUrl) {
+      return {
+        results: [],
+        providersUsed: ['map_url'],
+        usedFallback: false,
+        pakistanBiased: false,
+        error:
+          'Short Google Maps share link detected (maps.app.goo.gl / goo.gl). Open it in your browser, copy the full address-bar URL (with @lat,lng or !3d...!4d...), or right-click the pin to copy coordinates and paste them here.',
+      };
+    }
+    if (parsedUrl.coords) {
+      const coordText = `${parsedUrl.coords.lat.toFixed(6)}, ${parsedUrl.coords.lng.toFixed(6)}`;
+      const title = parsedUrl.label || coordText;
+      return {
+        results: [
+          {
+            id: `url-${coordText}`,
+            title,
+            subtitle: parsedUrl.label
+              ? `${parsedUrl.providerName} · ${coordText}`
+              : `${parsedUrl.providerName} · Exact coordinates`,
+            displayAddress: parsedUrl.label ? `${parsedUrl.label} (${coordText})` : coordText,
+            shortLabel: parsedUrl.label || `${parsedUrl.coords.lat.toFixed(5)}, ${parsedUrl.coords.lng.toFixed(5)}`,
+            lat: parsedUrl.coords.lat,
+            lng: parsedUrl.coords.lng,
+            provider: 'map_url',
+            accuracy: parsedUrl.isExactPin ? 'coordinates' : 'block_area',
+            accuracyLabel: parsedUrl.isExactPin ? 'Exact Map Pin' : 'Map Center',
+            recommendedZoom: parsedUrl.recommendedZoom,
+            isApproximate: !parsedUrl.isExactPin,
+            approximateNote: parsedUrl.isExactPin
+              ? undefined
+              : 'Extracted from map viewport (@lat,lng) — verify the pin sits on the exact roof.',
+            score: 200,
+          },
+        ],
+        providersUsed: ['map_url'],
+        usedFallback: false,
+        pakistanBiased: false,
+      };
+    }
+    if (parsedUrl.queryText) {
+      effectiveQuery = parsedUrl.queryText;
+    } else {
+      return {
+        results: [],
+        providersUsed: ['map_url'],
+        usedFallback: false,
+        pakistanBiased: false,
+        error:
+          'Could not find coordinates inside this map link. Copy the full Google Maps URL containing @lat,lng or paste exact lat, lng coordinates.',
+      };
+    }
+  }
+
   const mode = options?.mode ?? 'autocomplete';
   const limit = options?.limit ?? 7;
-  const normalized = normalizePakistaniAddress(trimmed);
+  const normalized = normalizePakistaniAddress(effectiveQuery);
   const pkContext = detectPakistanContext(normalized);
   const biasCenter = pkContext.biasCenter ?? options?.biasCenter ?? null;
 

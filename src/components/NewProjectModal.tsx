@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Loader2, MapPin, Search, X} from 'lucide-react';
+import {ExternalLink, Link2, Loader2, MapPin, Search, X} from 'lucide-react';
 import {BuildingType, Customer, EquipmentLibrary, LatLng, SolarProject} from '../types/solar';
 import {autoFillRoofPanels, buildRectangleRoof} from '../utils/solarGeo';
 import {autoConfigureQuickString} from '../utils/electricalCalc';
@@ -12,6 +12,7 @@ import {
 import {
   GeocodingSuggestion,
   parseDirectCoordinates,
+  parseMapUrl,
   searchLocations,
 } from '../utils/geocoding';
 
@@ -44,6 +45,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const [createInitialRoof, setCreateInitialRoof] = useState(false);
   const [roofWidthM, setRoofWidthM] = useState(40);
   const [roofLengthM, setRoofLengthM] = useState(25);
+  const [showUrlBox, setShowUrlBox] = useState(false);
+  const [mapUrlInput, setMapUrlInput] = useState('');
+  const [urlStatus, setUrlStatus] = useState<{kind: 'ok' | 'warn'; text: string; openUrl?: string} | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const skipNextAutoRef = useRef(false);
 
@@ -62,7 +66,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       return;
     }
     const isCoords = Boolean(parseDirectCoordinates(q));
-    if (!isCoords && q.length < 3) {
+    const isMapLink = Boolean(parseMapUrl(q));
+    if (!isCoords && !isMapLink && q.length < 3) {
       setGeoResults([]);
       setSearchNotice('');
       return;
@@ -81,20 +86,113 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           signal: ctrl.signal,
         });
         if (ctrl.signal.aborted) return;
+        const shortParsed = parseMapUrl(q);
+        if (shortParsed?.isShortUrl) {
+          setShowUrlBox(true);
+          setMapUrlInput(q);
+          setUrlStatus({
+            kind: 'warn',
+            text: 'Short link (maps.app.goo.gl) cannot be expanded automatically inside a static browser app. Open the link below, copy the full address-bar URL (with @lat,lng or !3d...!4d...), or copy the pin coordinates and paste them here.',
+            openUrl: shortParsed.safeOpenUrl,
+          });
+          setGeoResults([]);
+          setSearchError('');
+          setSearchNotice('');
+          return;
+        }
         setGeoResults(res.results);
         setSearchNotice(res.notice ?? '');
         setSearchError(res.results.length === 0 ? res.error ?? '' : '');
       } finally {
         if (!ctrl.signal.aborted) setSearching(false);
       }
-    }, isCoords ? 0 : 380);
+    }, isCoords || isMapLink ? 0 : 380);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locationQuery]);
 
+  const applyMapUrl = async (rawInput?: string) => {
+    const raw = (rawInput ?? mapUrlInput).trim();
+    if (!raw) return;
+
+    const direct = parseDirectCoordinates(raw);
+    if (direct) {
+      setCenter(direct);
+      setRecommendedZoom(19);
+      setSearchError('');
+      setSearchNotice('');
+      setUrlStatus({
+        kind: 'ok',
+        text: `Exact coordinates applied: ${direct.lat.toFixed(6)}, ${direct.lng.toFixed(6)}`,
+      });
+      return;
+    }
+
+    const parsed = parseMapUrl(raw);
+    if (!parsed) {
+      setUrlStatus({
+        kind: 'warn',
+        text: 'Please paste a valid Google Maps, OpenStreetMap, Apple Maps, Bing Maps, Waze, geo: link, or lat, lng coordinates.',
+      });
+      return;
+    }
+
+    if (parsed.isShortUrl) {
+      setUrlStatus({
+        kind: 'warn',
+        text: 'Short link (maps.app.goo.gl) cannot be expanded automatically inside a static browser app. Click "Open in Google Maps" below, copy the full address-bar URL (with @lat,lng or !3d...!4d...), or right-click the pin to copy coordinates and paste them here.',
+        openUrl: parsed.safeOpenUrl,
+      });
+      return;
+    }
+
+    if (parsed.coords) {
+      setCenter(parsed.coords);
+      setRecommendedZoom(parsed.recommendedZoom);
+      if (parsed.label) {
+        setLocationName(parsed.label);
+      } else {
+        setLocationName(`${parsed.coords.lat.toFixed(5)}, ${parsed.coords.lng.toFixed(5)}`);
+      }
+      setSearchError('');
+      setSearchNotice('');
+      setGeoResults([]);
+      const coordText = `${parsed.coords.lat.toFixed(6)}, ${parsed.coords.lng.toFixed(6)}`;
+      setUrlStatus({
+        kind: 'ok',
+        text: parsed.isExactPin
+          ? `Exact pin loaded${parsed.label ? `: ${parsed.label}` : ''} (${coordText}). Ready to create project.`
+          : `Map center loaded${parsed.label ? `: ${parsed.label}` : ''} (${coordText}) — verify the pin on the exact roof after opening.`,
+      });
+      return;
+    }
+
+    if (parsed.queryText) {
+      setLocationQuery(parsed.queryText);
+      setUrlStatus({
+        kind: 'ok',
+        text: `Searching place from URL: "${parsed.queryText}"`,
+      });
+      return;
+    }
+
+    setUrlStatus({
+      kind: 'warn',
+      text: 'No coordinates found in this link. Copy the full Google Maps URL containing @lat,lng or paste exact lat, lng coordinates.',
+      openUrl: parsed.safeOpenUrl,
+    });
+  };
+
   const handleGeocode = async () => {
     const q = locationQuery.trim();
     if (!q) return;
+    const maybeUrl = parseMapUrl(q);
+    if (maybeUrl) {
+      setShowUrlBox(true);
+      setMapUrlInput(q);
+      await applyMapUrl(q);
+      return;
+    }
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -300,7 +398,82 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               >
                 {searching ? 'Searching...' : 'Search'}
               </button>
+              <button
+                type="button"
+                onClick={() => setShowUrlBox((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 font-medium rounded-md border whitespace-nowrap transition-colors ${
+                  showUrlBox
+                    ? 'bg-amber-600 text-white border-amber-700'
+                    : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                }`}
+                title="Paste a full Google Maps URL, OpenStreetMap link, geo: link, or coordinates"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                URL Map Location
+              </button>
             </div>
+            {showUrlBox && (
+              <div className="bg-slate-50 border border-slate-200 rounded-md p-2.5 space-y-2">
+                <label className="block text-[11px] font-semibold text-slate-700">
+                  Paste Full Map URL or Coordinates
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={mapUrlInput}
+                    onChange={(e) => {
+                      setMapUrlInput(e.target.value);
+                      if (urlStatus) setUrlStatus(null);
+                    }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData.getData('text');
+                      if (pasted) {
+                        window.setTimeout(() => applyMapUrl(pasted), 0);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        applyMapUrl();
+                      }
+                    }}
+                    placeholder="https://www.google.com/maps/place/.../@24.97,67.06... or 24.976056, 67.06949"
+                    className="flex-1 px-2.5 py-1.5 bg-white border border-slate-200 rounded-md text-[11.5px] font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => applyMapUrl()}
+                    className="px-3 py-1.5 font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap text-[11.5px]"
+                  >
+                    Use URL
+                  </button>
+                </div>
+                {urlStatus && (
+                  <div
+                    className={`text-[11px] rounded px-2.5 py-2 border space-y-1.5 ${
+                      urlStatus.kind === 'ok'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-amber-50 text-amber-900 border-amber-200'
+                    }`}
+                  >
+                    <p>{urlStatus.text}</p>
+                    {urlStatus.openUrl && (
+                      <a
+                        href={urlStatus.openUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold underline text-amber-950 hover:text-amber-800"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Open in Google Maps to copy full link
+                      </a>
+                    )}
+                  </div>
+                )}
+                <p className="text-[10.5px] text-slate-500">
+                  Works immediately with full Google Maps URLs (exact <code>!3d!4d</code> pin or <code>@lat,lng</code>), OpenStreetMap, Apple, Bing, Waze, <code>geo:</code> links, and <code>lat, lng</code> coordinates.
+                </p>
+              </div>
+            )}
             {searchNotice && (
               <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
                 {searchNotice}
