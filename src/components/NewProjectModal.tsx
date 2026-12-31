@@ -65,9 +65,80 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       setSearching(false);
       return;
     }
-    const isCoords = Boolean(parseDirectCoordinates(q));
-    const isMapLink = Boolean(parseMapUrl(q));
-    if (!isCoords && !isMapLink && q.length < 3) {
+    const directCoords = parseDirectCoordinates(q);
+    const parsedLink = parseMapUrl(q);
+
+    // Immediately auto-apply exact coordinates pasted into the Search box
+    if (directCoords) {
+      setCenter(directCoords);
+      setLocationName(`${directCoords.lat.toFixed(5)}, ${directCoords.lng.toFixed(5)}`);
+      setRecommendedZoom(19);
+      setGeoResults([]);
+      setSearchError('');
+      setSearchNotice('');
+      setUrlStatus({
+        kind: 'ok',
+        text: `Exact coordinates loaded: ${directCoords.lat.toFixed(6)}, ${directCoords.lng.toFixed(6)}. Ready to create project.`,
+      });
+      setShowUrlBox(true);
+      setMapUrlInput(q);
+      setSearching(false);
+      return;
+    }
+
+    // Immediately handle any pasted map URL (full or short)
+    if (parsedLink) {
+      setShowUrlBox(true);
+      setMapUrlInput(q);
+      setGeoResults([]);
+      setSearching(false);
+      if (parsedLink.isShortUrl) {
+        setSearchError('');
+        setSearchNotice('');
+        setUrlStatus({
+          kind: 'warn',
+          text: 'Short Google Maps link cannot be expanded automatically inside a static browser app. Click "Open in Google Maps" below, copy the FULL address-bar link (containing @lat,lng or !3d...!4d...), and paste it here. Project creation is paused so it will not open Dubai.',
+          openUrl: parsedLink.safeOpenUrl,
+        });
+        return;
+      }
+      if (parsedLink.coords) {
+        setCenter(parsedLink.coords);
+        setRecommendedZoom(parsedLink.recommendedZoom);
+        setLocationName(
+          parsedLink.label ||
+            `${parsedLink.coords.lat.toFixed(5)}, ${parsedLink.coords.lng.toFixed(5)}`
+        );
+        setSearchError('');
+        setSearchNotice('');
+        const coordText = `${parsedLink.coords.lat.toFixed(6)}, ${parsedLink.coords.lng.toFixed(6)}`;
+        setUrlStatus({
+          kind: 'ok',
+          text: parsedLink.isExactPin
+            ? `Exact pin loaded${parsedLink.label ? `: ${parsedLink.label}` : ''} (${coordText}). Ready to create project.`
+            : `Map center loaded${parsedLink.label ? `: ${parsedLink.label}` : ''} (${coordText}) — verify the pin on the exact roof after opening.`,
+        });
+        return;
+      }
+      if (parsedLink.queryText) {
+        setUrlStatus({
+          kind: 'ok',
+          text: `Searching place from link: "${parsedLink.queryText}"`,
+        });
+        // Fall through to geocode parsedLink.queryText
+      } else {
+        setSearchError('');
+        setSearchNotice('');
+        setUrlStatus({
+          kind: 'warn',
+          text: 'No coordinates found in this map link. Please copy the FULL Google Maps URL containing @lat,lng or paste exact lat, lng coordinates.',
+          openUrl: parsedLink.safeOpenUrl,
+        });
+        return;
+      }
+    }
+
+    if (!parsedLink?.queryText && q.length < 3) {
       setGeoResults([]);
       setSearchNotice('');
       return;
@@ -79,34 +150,20 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       setSearching(true);
       setSearchError('');
       try {
-        const res = await searchLocations(q, {
+        const res = await searchLocations(parsedLink?.queryText || q, {
           mode: 'autocomplete',
           biasCenter: center,
           limit: 6,
           signal: ctrl.signal,
         });
         if (ctrl.signal.aborted) return;
-        const shortParsed = parseMapUrl(q);
-        if (shortParsed?.isShortUrl) {
-          setShowUrlBox(true);
-          setMapUrlInput(q);
-          setUrlStatus({
-            kind: 'warn',
-            text: 'Short link (maps.app.goo.gl) cannot be expanded automatically inside a static browser app. Open the link below, copy the full address-bar URL (with @lat,lng or !3d...!4d...), or copy the pin coordinates and paste them here.',
-            openUrl: shortParsed.safeOpenUrl,
-          });
-          setGeoResults([]);
-          setSearchError('');
-          setSearchNotice('');
-          return;
-        }
         setGeoResults(res.results);
         setSearchNotice(res.notice ?? '');
         setSearchError(res.results.length === 0 ? res.error ?? '' : '');
       } finally {
         if (!ctrl.signal.aborted) setSearching(false);
       }
-    }, isCoords || isMapLink ? 0 : 380);
+    }, 380);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locationQuery]);
@@ -217,10 +274,67 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+
+    // Resolve any pending URL or coordinates synchronously BEFORE creating project
+    let effectiveCenter = center;
+    let effectiveLocationName = locationName;
+    let effectiveZoom = recommendedZoom;
+
+    const rawUrlCandidate = mapUrlInput.trim() || locationQuery.trim();
+    if (rawUrlCandidate) {
+      const direct = parseDirectCoordinates(rawUrlCandidate);
+      if (direct) {
+        effectiveCenter = direct;
+        effectiveZoom = 19;
+        if (!effectiveLocationName || effectiveLocationName === 'Industrial Park Site') {
+          effectiveLocationName = `${direct.lat.toFixed(5)}, ${direct.lng.toFixed(5)}`;
+        }
+      } else {
+        const parsed = parseMapUrl(rawUrlCandidate);
+        if (parsed) {
+          if (parsed.isShortUrl) {
+            setShowUrlBox(true);
+            setUrlStatus({
+              kind: 'warn',
+              text: 'Cannot create project yet: this is a short Google Maps link (maps.app.goo.gl). Click "Open in Google Maps" below, copy the FULL address-bar link (containing @lat,lng or !3d...!4d...), and paste it here so the project opens at the exact roof — not Dubai.',
+              openUrl: parsed.safeOpenUrl,
+            });
+            return;
+          }
+          if (parsed.coords) {
+            effectiveCenter = parsed.coords;
+            effectiveZoom = parsed.recommendedZoom;
+            effectiveLocationName =
+              parsed.label || `${parsed.coords.lat.toFixed(5)}, ${parsed.coords.lng.toFixed(5)}`;
+          } else {
+            setShowUrlBox(true);
+            setUrlStatus({
+              kind: 'warn',
+              text: 'Cannot create project yet: no coordinates found in this link. Paste the FULL Google Maps URL (with @lat,lng or !3d...!4d...) or exact lat, lng coordinates so the project opens at the exact roof.',
+              openUrl: parsed.safeOpenUrl,
+            });
+            return;
+          }
+        } else if (/https?:\/\//i.test(rawUrlCandidate)) {
+          setShowUrlBox(true);
+          setUrlStatus({
+            kind: 'warn',
+            text: 'Cannot create project yet: unrecognized map URL. Please paste a full Google Maps URL (with @lat,lng or !3d...!4d...) or exact lat, lng coordinates.',
+          });
+          return;
+        }
+      }
+    }
+
+    // Sync state as well before invoking onCreate
+    setCenter(effectiveCenter);
+    setLocationName(effectiveLocationName);
+    setRecommendedZoom(effectiveZoom);
+
     const now = new Date().toISOString();
     const defaultPanel = equipment.panels[0];
     const defaultInverter = equipment.inverters[0];
-    const climate = estimateClimateFromLatitude(center.lat);
+    const climate = estimateClimateFromLatitude(effectiveCenter.lat);
 
     let roofs: SolarProject['roofs'] = [];
     let panels: SolarProject['panels'] = [];
@@ -230,7 +344,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       const roof = {
         id: `roof-${Date.now()}`,
         name: 'Main Roof',
-        points: buildRectangleRoof(center, roofWidthM, roofLengthM, 180),
+        points: buildRectangleRoof(effectiveCenter, roofWidthM, roofLengthM, 180),
         visible: true,
         rules: {
           panelId: defaultPanel.id,
@@ -238,7 +352,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           rowSpacingM: 0.65,
           moduleSpacingM: 0.04,
           setbackM: 1.5,
-          azimuthDeg: center.lat >= 0 ? 180 : 0,
+          azimuthDeg: effectiveCenter.lat >= 0 ? 180 : 0,
           tiltDeg: 10,
           rackingType: 'Fixed Tilt Racking' as const,
           heightM: 10,
@@ -246,7 +360,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
         },
       };
       roofs = [roof];
-      panels = autoFillRoofPanels(roof, [], defaultPanel, center, 'grp-default');
+      panels = autoFillRoofPanels(roof, [], defaultPanel, effectiveCenter, 'grp-default');
       if (defaultInverter && panels.length > 0) {
         assignments = autoConfigureQuickString(
           panels.length,
@@ -266,9 +380,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       buildingType,
       status: 'Active',
       favorite: false,
-      locationName: locationName.trim() || `${center.lat.toFixed(4)}, ${center.lng.toFixed(4)}`,
-      center,
-      zoom: recommendedZoom,
+      locationName:
+        effectiveLocationName.trim() ||
+        `${effectiveCenter.lat.toFixed(4)}, ${effectiveCenter.lng.toFixed(4)}`,
+      center: effectiveCenter,
+      zoom: effectiveZoom,
       createdAt: now,
       updatedAt: now,
       roofs,
@@ -379,7 +495,14 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 )}
                 <input
                   value={locationQuery}
-                  onChange={(e) => setLocationQuery(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setLocationQuery(nextVal);
+                    if (mapUrlInput && !parseMapUrl(nextVal) && !parseDirectCoordinates(nextVal)) {
+                      setMapUrlInput('');
+                      setUrlStatus(null);
+                    }
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -427,7 +550,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                     onPaste={(e) => {
                       const pasted = e.clipboardData.getData('text');
                       if (pasted) {
-                        window.setTimeout(() => applyMapUrl(pasted), 0);
+                        setMapUrlInput(pasted);
+                        applyMapUrl(pasted);
                       }
                     }}
                     onKeyDown={(e) => {
@@ -492,6 +616,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                       setRecommendedZoom(r.recommendedZoom);
                       skipNextAutoRef.current = true;
                       setLocationQuery(r.shortLabel || r.title);
+                      setMapUrlInput('');
+                      setUrlStatus(null);
                       setGeoResults([]);
                       setSearchNotice(r.isApproximate ? (r.approximateNote ?? '') : '');
                     }}
@@ -539,7 +665,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                   type="number"
                   step="0.00001"
                   value={center.lat}
-                  onChange={(e) => setCenter({...center, lat: parseFloat(e.target.value) || 0})}
+                  onChange={(e) => {
+                    setCenter({...center, lat: parseFloat(e.target.value) || 0});
+                    setMapUrlInput('');
+                    setUrlStatus(null);
+                  }}
                   className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono tabular-nums"
                 />
               </div>
@@ -549,7 +679,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                   type="number"
                   step="0.00001"
                   value={center.lng}
-                  onChange={(e) => setCenter({...center, lng: parseFloat(e.target.value) || 0})}
+                  onChange={(e) => {
+                    setCenter({...center, lng: parseFloat(e.target.value) || 0});
+                    setMapUrlInput('');
+                    setUrlStatus(null);
+                  }}
                   className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono tabular-nums"
                 />
               </div>
