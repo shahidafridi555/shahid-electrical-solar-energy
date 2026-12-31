@@ -36,8 +36,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const [customerId, setCustomerId] = useState(customers[0]?.id ?? '');
   const [buildingType, setBuildingType] = useState<BuildingType>('Warehouse');
   const [locationQuery, setLocationQuery] = useState('');
-  const [locationName, setLocationName] = useState('Industrial Park Site');
-  const [center, setCenter] = useState<LatLng>({lat: 24.9852, lng: 55.1492});
+  const [locationName, setLocationName] = useState('');
+  const [center, setCenter] = useState<LatLng>({lat: 24.8607, lng: 67.0011});
   const [geoResults, setGeoResults] = useState<GeocodingSuggestion[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
@@ -206,24 +206,48 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     try {
       const resolved = await resolveShortMapUrl(shortUrl, ctrl.signal);
       if (ctrl.signal.aborted) return {ok: false};
-      if (resolved.ok && resolved.resolvedUrl) {
-        const parsedResolved = parseMapUrl(resolved.resolvedUrl);
-        if (parsedResolved?.coords) {
-          applyParsedMapUrlResult(parsedResolved, resolved.resolvedUrl);
-          return {
-            ok: true,
-            coords: parsedResolved.coords,
-            label: parsedResolved.label,
-            zoom: parsedResolved.recommendedZoom,
-          };
+      if (resolved.ok) {
+        if (resolved.resolvedUrl) {
+          const parsedResolved = parseMapUrl(resolved.resolvedUrl);
+          if (parsedResolved?.coords) {
+            applyParsedMapUrlResult(parsedResolved, resolved.resolvedUrl);
+            return {
+              ok: true,
+              coords: parsedResolved.coords,
+              label: parsedResolved.label ?? resolved.label,
+              zoom: parsedResolved.recommendedZoom,
+            };
+          }
+          if (parsedResolved?.queryText) {
+            setLocationQuery(parsedResolved.queryText);
+            setUrlStatus({
+              kind: 'ok',
+              text: `Resolved link place: "${parsedResolved.queryText}" — searching map...`,
+            });
+            return {ok: false};
+          }
         }
-        if (parsedResolved?.queryText) {
-          setLocationQuery(parsedResolved.queryText);
+        if (resolved.coords) {
+          const label =
+            resolved.label ||
+            `${resolved.coords.lat.toFixed(5)}, ${resolved.coords.lng.toFixed(5)}`;
+          setCenter(resolved.coords);
+          setRecommendedZoom(19);
+          setLocationName(label);
+          setMapUrlInput(`${resolved.coords.lat.toFixed(6)}, ${resolved.coords.lng.toFixed(6)}`);
+          setSearchError('');
+          setSearchNotice('');
+          setGeoResults([]);
           setUrlStatus({
             kind: 'ok',
-            text: `Resolved link place: "${parsedResolved.queryText}" — searching map...`,
+            text: `Exact pin loaded${resolved.label ? `: ${resolved.label}` : ''} (${resolved.coords.lat.toFixed(6)}, ${resolved.coords.lng.toFixed(6)}). Ready to create project.`,
           });
-          return {ok: false};
+          return {
+            ok: true,
+            coords: resolved.coords,
+            label: resolved.label ?? null,
+            zoom: 19,
+          };
         }
       }
       setUrlStatus({
@@ -337,7 +361,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       if (direct) {
         effectiveCenter = direct;
         effectiveZoom = 19;
-        if (!effectiveLocationName || effectiveLocationName === 'Industrial Park Site') {
+        if (!effectiveLocationName.trim()) {
           effectiveLocationName = `${direct.lat.toFixed(5)}, ${direct.lng.toFixed(5)}`;
         }
       } else {
@@ -646,9 +670,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                           Open in Google Maps
                         </a>
                       )}
-                      {urlStatus.kind === 'warn' &&
-                        locationName.trim() &&
-                        locationName.trim() !== 'Industrial Park Site' && (
+                      {urlStatus.kind === 'warn' && locationName.trim() && (
                           <button
                             type="button"
                             onClick={() => {
@@ -744,6 +766,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 <input
                   value={locationName}
                   onChange={(e) => setLocationName(e.target.value)}
+                  placeholder="e.g. Clifton Block 5, Karachi"
                   className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md"
                 />
               </div>

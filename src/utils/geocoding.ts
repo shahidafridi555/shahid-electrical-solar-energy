@@ -322,6 +322,21 @@ export function parseMapUrl(raw: string): MapUrlParseResult | null {
     return null;
   }
 
+  // Unwrap Google consent interstitial URLs (?continue=https://www.google.com/maps/...)
+  if (urlObj.hostname.toLowerCase() === 'consent.google.com') {
+    const cont = urlObj.searchParams.get('continue');
+    if (cont) {
+      try {
+        const inner = new URL(cont);
+        if (getSafeMapOpenUrl(inner)) {
+          urlObj = inner;
+        }
+      } catch {
+        // Ignore invalid continue param
+      }
+    }
+  }
+
   const host = urlObj.hostname.toLowerCase();
   const fullStr = urlObj.toString();
   const safeOpenUrl = getSafeMapOpenUrl(urlObj);
@@ -357,7 +372,8 @@ export function parseMapUrl(raw: string): MapUrlParseResult | null {
   if (isGoogleMaps) {
     let label: string | null = null;
     let queryText: string | null = null;
-    const recommendedZoom = extractZoomFromGoogleUrl(fullStr);
+    const decodedFullStr = safeDecode(fullStr);
+    const recommendedZoom = extractZoomFromGoogleUrl(decodedFullStr);
 
     // Extract place name from /maps/place/<Name>/...
     const placeMatch = urlObj.pathname.match(/\/maps\/place\/([^/]+)/i);
@@ -381,8 +397,8 @@ export function parseMapUrl(raw: string): MapUrlParseResult | null {
       }
     }
 
-    // Priority 1: Exact pinned coordinates (!3d<lat>!4d<lng>) — use last occurrence
-    const exactMatches = [...fullStr.matchAll(/!3d(-?\d{1,2}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/g)];
+    // Priority 1: Exact pinned coordinates (!3d<lat>!4d<lng> or %213d...%214d...) — use last occurrence
+    const exactMatches = [...decodedFullStr.matchAll(/!3d(-?\d{1,2}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/g)];
     if (exactMatches.length > 0) {
       const last = exactMatches[exactMatches.length - 1];
       const lat = parseFloat(last[1]);
@@ -406,7 +422,8 @@ export function parseMapUrl(raw: string): MapUrlParseResult | null {
     for (const key of ['query', 'q', 'll', 'destination', 'center', 'daddr', 'saddr', 'origin', 'viewpoint']) {
       const val = urlObj.searchParams.get(key);
       if (!val) continue;
-      const directCoords = parseDirectCoordinates(safeDecode(val));
+      const cleanedVal = safeDecode(val).replace(/^loc:/i, '').trim();
+      const directCoords = parseDirectCoordinates(cleanedVal);
       if (directCoords) {
         return {
           isMapUrl: true,
@@ -420,14 +437,14 @@ export function parseMapUrl(raw: string): MapUrlParseResult | null {
           providerName: 'Google Maps Link',
         };
       }
-      if (!queryText && val.trim().length >= 3) {
-        queryText = safeDecode(val).trim();
+      if (!queryText && cleanedVal.length >= 3) {
+        queryText = cleanedVal;
         if (!label) label = queryText;
       }
     }
 
     // Priority 3: /maps/dir/.../lat,lng or /maps/search/lat,lng
-    const pathCoordMatch = urlObj.pathname.match(/\/(-?\d{1,2}\.\d{3,}),\s*(-?\d{1,3}\.\d{3,})/);
+    const pathCoordMatch = safeDecode(urlObj.pathname).match(/\/(-?\d{1,2}\.\d{3,}),\s*(-?\d{1,3}\.\d{3,})/);
     if (pathCoordMatch) {
       const lat = parseFloat(pathCoordMatch[1]);
       const lng = parseFloat(pathCoordMatch[2]);
@@ -447,7 +464,7 @@ export function parseMapUrl(raw: string): MapUrlParseResult | null {
     }
 
     // Priority 4: Viewport center coordinates (@lat,lng,zoom)
-    const atMatch = fullStr.match(/@(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
+    const atMatch = decodedFullStr.match(/@(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
     if (atMatch) {
       const lat = parseFloat(atMatch[1]);
       const lng = parseFloat(atMatch[2]);
@@ -619,9 +636,15 @@ export function parseMapUrl(raw: string): MapUrlParseResult | null {
 export async function resolveShortMapUrl(
   shortUrl: string,
   parentSignal?: AbortSignal
-): Promise<{ok: boolean; resolvedUrl?: string; error?: string}> {
+): Promise<{
+  ok: boolean;
+  resolvedUrl?: string;
+  coords?: LatLng;
+  label?: string;
+  error?: string;
+}> {
   const cleanUrl = shortUrl.trim();
-  const {signal, cleanup} = withTimeoutSignal(parentSignal, 7000);
+  const {signal, cleanup} = withTimeoutSignal(parentSignal, 10000);
   try {
     let res = await fetch('./api/resolve-map-url', {
       method: 'POST',
@@ -650,9 +673,20 @@ export async function resolveShortMapUrl(
           `Auto-expand is unavailable here (HTTP ${res.status} — static host). Open the link in Google Maps, copy the full address-bar URL (with @lat,lng or !3d...!4d...), OR right-click the pin to copy coordinates and paste them above.`,
       };
     }
-    const data = (await res.json()) as {ok?: boolean; resolvedUrl?: string; error?: string};
-    if (data?.ok && data.resolvedUrl) {
-      return {ok: true, resolvedUrl: data.resolvedUrl};
+    const data = (await res.json()) as {
+      ok?: boolean;
+      resolvedUrl?: string;
+      coords?: LatLng;
+      label?: string;
+      error?: string;
+    };
+    if (data?.ok && (data.resolvedUrl || data.coords)) {
+      return {
+        ok: true,
+        resolvedUrl: data.resolvedUrl,
+        coords: data.coords,
+        label: data.label,
+      };
     }
     return {
       ok: false,
