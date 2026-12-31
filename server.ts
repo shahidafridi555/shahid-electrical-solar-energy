@@ -135,20 +135,30 @@ async function startServer() {
   const app = express();
   app.use(express.json({limit: '16kb'}));
 
-  app.post('/api/resolve-map-url', async (req, res) => {
-    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
-    if (!rawUrl) {
+  const handleResolveMapUrl = async (rawUrl: string, res: express.Response) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
       res.status(400).json({ok: false, error: 'Missing map URL.'});
       return;
     }
     try {
-      const resolvedUrl = await resolveShortGoogleMapUrl(rawUrl);
+      const resolvedUrl = await resolveShortGoogleMapUrl(trimmed);
       res.json({ok: true, resolvedUrl});
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Unable to resolve short Google Maps link.';
       res.status(422).json({ok: false, error: message});
     }
+  };
+
+  app.post('/api/resolve-map-url', async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+    await handleResolveMapUrl(rawUrl, res);
+  });
+
+  app.get('/api/resolve-map-url', async (req, res) => {
+    const rawUrl = typeof req.query?.url === 'string' ? req.query.url : '';
+    await handleResolveMapUrl(rawUrl, res);
   });
 
   const isProd = process.env.NODE_ENV === 'production';

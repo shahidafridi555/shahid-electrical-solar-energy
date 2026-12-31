@@ -634,17 +634,51 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                     }`}
                   >
                     <p>{urlStatus.text}</p>
-                    {urlStatus.openUrl && (
-                      <a
-                        href={urlStatus.openUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold underline text-amber-950 hover:text-amber-800"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        Open in Google Maps to copy full link
-                      </a>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {urlStatus.openUrl && (
+                        <a
+                          href={urlStatus.openUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-amber-300 font-semibold text-amber-950 hover:bg-amber-100"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Open in Google Maps
+                        </a>
+                      )}
+                      {urlStatus.kind === 'warn' &&
+                        locationName.trim() &&
+                        locationName.trim() !== 'Industrial Park Site' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const q = locationName.trim().replace(/,+$/, '');
+                              setMapUrlInput('');
+                              setUrlStatus(null);
+                              setLocationQuery(q);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+                          >
+                            <Search className="w-3 h-3" />
+                            Search &ldquo;{locationName.trim().replace(/,+$/, '')}&rdquo;
+                          </button>
+                        )}
+                      {urlStatus.kind === 'warn' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMapUrlInput('');
+                            setUrlStatus(null);
+                            if (parseMapUrl(locationQuery)) {
+                              setLocationQuery('');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 font-medium"
+                        >
+                          Clear Link &amp; Use Lat/Lng
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
                 <p className="text-[10.5px] text-slate-500">

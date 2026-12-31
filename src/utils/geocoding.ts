@@ -620,14 +620,21 @@ export async function resolveShortMapUrl(
   shortUrl: string,
   parentSignal?: AbortSignal
 ): Promise<{ok: boolean; resolvedUrl?: string; error?: string}> {
+  const cleanUrl = shortUrl.trim();
   const {signal, cleanup} = withTimeoutSignal(parentSignal, 7000);
   try {
-    const res = await fetch('/api/resolve-map-url', {
+    let res = await fetch('./api/resolve-map-url', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({url: shortUrl.trim()}),
+      body: JSON.stringify({url: cleanUrl}),
       signal,
     });
+    if (res.status === 404 || res.status === 405) {
+      res = await fetch(
+        `./api/resolve-map-url?url=${encodeURIComponent(cleanUrl)}`,
+        {method: 'GET', signal}
+      );
+    }
     if (!res.ok) {
       let msg = '';
       try {
@@ -640,7 +647,7 @@ export async function resolveShortMapUrl(
         ok: false,
         error:
           msg ||
-          'Short link auto-expansion is unavailable on static hosting. Open the link in Google Maps and paste the full address-bar URL.',
+          `Auto-expand is unavailable here (HTTP ${res.status} — static host). Open the link in Google Maps, copy the full address-bar URL (with @lat,lng or !3d...!4d...), OR right-click the pin to copy coordinates and paste them above.`,
       };
     }
     const data = (await res.json()) as {ok?: boolean; resolvedUrl?: string; error?: string};
@@ -655,7 +662,7 @@ export async function resolveShortMapUrl(
     return {
       ok: false,
       error:
-        'Short link auto-expansion is unavailable right now (static host or offline). Open the link in Google Maps and paste the full address-bar URL.',
+        'Short link auto-expansion is unavailable right now (static host or offline). Open the link in Google Maps, copy the full address-bar URL (or pin coordinates), and paste it above.',
     };
   } finally {
     cleanup();
